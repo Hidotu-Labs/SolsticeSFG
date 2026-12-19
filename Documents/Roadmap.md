@@ -241,11 +241,11 @@ Status legend:
 - [x] Thread safety guards for `sol_ttf.c` shared glyph atlas and rasterizer scratch buffers (mutex / thread-local scratch).
 
 ### 10.2 2D Render Command Stream & GPU Backends
-- [ ] Intermediate 2D draw command buffer (`sol_cmd_t` / `sol_cmd_list_t`): record shapes, clips, text quads, gradients, and blits during UI tree traversal.
-- [ ] Dual-path executor:
+- [x] Intermediate 2D draw command buffer (`sol_cmd_t` / `sol_cmd_list_t`): record shapes, clips, text quads, gradients, and blits during UI tree traversal.
+- [x] Dual-path executor:
   - Software execution: replays commands into `sol_surface_t` via current CPU SIMD kernels.
   - GPU execution: hardware presentation and fragment shader pipelines (DirectX 11, OpenGL 3.3+, Vulkan, Metal) mapping analytic SDF rounded rects and shadows directly to GPU quads.
-- [ ] Direct hardware frame import for video playback: zero-copy external texture/surface binding beneath UI overlays.
+- [x] Direct hardware frame import for video playback: zero-copy external texture/surface binding beneath UI overlays.
 
 ### 10.3 Timeline, Keyframing & Animation Engine (`sol_anim.c`)
 - [ ] Standard easing functions: linear, quad, cubic, quartic, sine, exponential, and cubic Bezier curve evaluation (`(x1, y1, x2, y2)` CSS-style).

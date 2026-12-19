@@ -48,6 +48,12 @@ static void test_cmd_stream_parity(void) {
 
     TEST_ASSERT(sol__memcmp(fb_direct, fb_cmd, sizeof(fb_direct)) == 0);
     TEST_ASSERT(sol_rect_equals(s_cmd.clip, SOL_RECT(0, 0, 64, 64)));
+    /* Zero-copy external GPU texture command records cleanly and replays safely */
+    sol_cmd_list_reset(&list);
+    sol_cmd_blit_gpu_tex(&list, SOL_RECT(0, 0, 16, 16), 0x1234u, SOL_RECT(0, 0, 16, 16), 16, 16,
+                         SOL_COLOR_WHITE, true, SOL_BLEND_SRC_OVER);
+    TEST_ASSERT(list.count == 1u && !list.oom);
+    sol_cmd_exec_software(&list, &s_cmd);
 
 #ifndef SOL_FREESTANDING
     /* Heap dynamic growth check */

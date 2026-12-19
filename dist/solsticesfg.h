@@ -756,7 +756,8 @@ typedef enum sol_cmd_kind {
     SOL_CMD_BOX_SHADOW,
     SOL_CMD_BLUR_ROUNDED,
     SOL_CMD_BLIT_SURFACE,
-    SOL_CMD_BLIT_ALPHA_MASK
+    SOL_CMD_BLIT_ALPHA_MASK,
+    SOL_CMD_BLIT_GPU_TEX
 } sol_cmd_kind_t;
 
 typedef struct sol_cmd {
@@ -831,7 +832,13 @@ SOL_API void sol_cmd_blit(sol_cmd_list_t *list, sol_rect_t dst_rect, const sol_s
 SOL_API void sol_cmd_alpha_mask(sol_cmd_list_t *list, int32_t dx, int32_t dy, const uint8_t *mask,
                                 int32_t mask_w, int32_t mask_h, int32_t mask_stride,
                                 sol_rect_t src_rect, sol_color_t color, uint64_t gpu_tex_id);
-
+/* Direct external GPU texture import (zero-copy video playback / decoder frames).
+ * native_tex_handle: ID3D11ShaderResourceView* (D3D11), GLuint (OpenGL), or MTLTexture* (Metal).
+ */
+SOL_API void sol_cmd_blit_gpu_tex(sol_cmd_list_t *list, sol_rect_t dst_rect,
+                                  uint64_t native_tex_handle, sol_rect_t src_px_rect, int32_t tex_w,
+                                  int32_t tex_h, sol_color_t tint, bool bilinear,
+                                  sol_blend_mode_t mode);
 /* Software SIMD/MT Executor */
 SOL_API void sol_cmd_exec_software(const sol_cmd_list_t *list, sol_surface_t *dst);
 
@@ -17184,6 +17191,27 @@ void sol_cmd_alpha_mask(sol_cmd_list_t *list, int32_t dx, int32_t dy, const uint
     sol_cmd_push(list, &c);
 }
 
+void sol_cmd_blit_gpu_tex(sol_cmd_list_t *list, sol_rect_t dst_rect, uint64_t native_tex_handle,
+                          sol_rect_t src_px_rect, int32_t tex_w, int32_t tex_h, sol_color_t tint,
+                          bool bilinear, sol_blend_mode_t mode) {
+    sol_cmd_t c;
+    if (native_tex_handle == 0u || dst_rect.w <= 0 || dst_rect.h <= 0 || src_px_rect.w <= 0 ||
+        src_px_rect.h <= 0 || tex_w <= 0 || tex_h <= 0) {
+        return;
+    }
+    SOL_MEMSET(&c, 0, sizeof(c));
+    c.kind = SOL_CMD_BLIT_GPU_TEX;
+    c.rect = dst_rect;
+    c.src_rect = src_px_rect;
+    c.mask_w = tex_w;
+    c.mask_h = tex_h;
+    c.gpu_tex_id = native_tex_handle;
+    c.color = (tint == 0u) ? SOL_COLOR_WHITE : tint;
+    c.bilinear = bilinear;
+    c.blend_mode = mode;
+    sol_cmd_push(list, &c);
+}
+
 void sol_cmd_exec_software(const sol_cmd_list_t *list, sol_surface_t *dst) {
     sol_rect_t base_clip;
     size_t i;
@@ -17249,6 +17277,9 @@ void sol_cmd_exec_software(const sol_cmd_list_t *list, sol_surface_t *dst) {
         case SOL_CMD_BLIT_ALPHA_MASK:
             sol_blit_alpha_mask(dst, c->x0, c->y0, c->mask, c->mask_w, c->mask_h, c->mask_stride,
                                 c->src_rect, c->color);
+            break;
+        case SOL_CMD_BLIT_GPU_TEX:
+            /* Hardware-native external VRAM texture; ignored in pure CPU software replay */
             break;
         default:
             break;

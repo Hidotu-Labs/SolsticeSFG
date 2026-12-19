@@ -739,7 +739,8 @@ typedef enum sol_cmd_kind {
     SOL_CMD_BOX_SHADOW,
     SOL_CMD_BLUR_ROUNDED,
     SOL_CMD_BLIT_SURFACE,
-    SOL_CMD_BLIT_ALPHA_MASK
+    SOL_CMD_BLIT_ALPHA_MASK,
+    SOL_CMD_BLIT_GPU_TEX
 } sol_cmd_kind_t;
 
 typedef struct sol_cmd {
@@ -814,7 +815,13 @@ SOL_API void sol_cmd_blit(sol_cmd_list_t *list, sol_rect_t dst_rect, const sol_s
 SOL_API void sol_cmd_alpha_mask(sol_cmd_list_t *list, int32_t dx, int32_t dy, const uint8_t *mask,
                                 int32_t mask_w, int32_t mask_h, int32_t mask_stride,
                                 sol_rect_t src_rect, sol_color_t color, uint64_t gpu_tex_id);
-
+/* Direct external GPU texture import (zero-copy video playback / decoder frames).
+ * native_tex_handle: ID3D11ShaderResourceView* (D3D11), GLuint (OpenGL), or MTLTexture* (Metal).
+ */
+SOL_API void sol_cmd_blit_gpu_tex(sol_cmd_list_t *list, sol_rect_t dst_rect,
+                                  uint64_t native_tex_handle, sol_rect_t src_px_rect, int32_t tex_w,
+                                  int32_t tex_h, sol_color_t tint, bool bilinear,
+                                  sol_blend_mode_t mode);
 /* Software SIMD/MT Executor */
 SOL_API void sol_cmd_exec_software(const sol_cmd_list_t *list, sol_surface_t *dst);
 

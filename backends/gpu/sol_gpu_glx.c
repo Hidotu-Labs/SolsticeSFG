@@ -12,7 +12,8 @@
 #include "sol_gpu.h"
 #include "sol_gpu_gl.h"
 
-struct sol_gpu {
+typedef struct sol_gpu_glx {
+    sol_gpu_t base;
     Display *display;
     Window window;
     GLXContext context;
@@ -20,6 +21,16 @@ struct sol_gpu {
     PFNGLXSWAPINTERVALEXTPROC swap_interval_ext;
     PFNGLXSWAPINTERVALMESAPROC swap_interval_mesa;
     int swap_interval;
+} sol_gpu_glx_t;
+
+static void sol__glx_destroy(sol_gpu_t *base);
+static bool sol__glx_exec(sol_gpu_t *base, const sol_cmd_list_t *cmds, int32_t width,
+                          int32_t height);
+static void sol__glx_present(sol_gpu_t *base, bool vsync);
+static const char *sol__glx_adapter_name(const sol_gpu_t *base);
+
+static const sol_gpu_vtbl_t k_glx_vtbl = {
+    SOL_GPU_OPENGL, sol__glx_destroy, sol__glx_exec, sol__glx_present, sol__glx_adapter_name,
 };
 
 static bool sol__glx_has_extension(const char *extensions, const char *name) {
@@ -114,7 +125,7 @@ static GLXFBConfig sol__glx_config(Display *display, const XWindowAttributes *wi
     return config;
 }
 
-sol_gpu_t *sol_gpu_create(sol_window_t *win) {
+sol_gpu_t *sol_gpu_create_gl(sol_window_t *win) {
     Display *display;
     Window window;
     XWindowAttributes attr;
@@ -122,7 +133,7 @@ sol_gpu_t *sol_gpu_create(sol_window_t *win) {
     const char *extensions;
     GLXFBConfig config;
     PFNGLXCREATECONTEXTATTRIBSARBPROC create_context;
-    sol_gpu_t *gpu;
+    sol_gpu_glx_t *gpu;
 
     if (!sol_x11_get_window(win, &display, &window) ||
         !XGetWindowAttributes(display, window, &attr) ||
@@ -145,6 +156,7 @@ sol_gpu_t *sol_gpu_create(sol_window_t *win) {
     if (gpu == NULL) {
         return NULL;
     }
+    gpu->base.vtbl = &k_glx_vtbl;
     gpu->display = display;
     gpu->window = window;
     gpu->swap_interval = -1;
@@ -153,7 +165,7 @@ sol_gpu_t *sol_gpu_create(sol_window_t *win) {
         gpu->gl = sol_gpu_gl_create();
     }
     if (gpu->gl == NULL) {
-        sol_gpu_destroy(gpu);
+        sol__glx_destroy(&gpu->base);
         return NULL;
     }
     if (sol__glx_has_extension(extensions, "GLX_EXT_swap_control")) {
@@ -165,10 +177,11 @@ sol_gpu_t *sol_gpu_create(sol_window_t *win) {
             (const GLubyte *)"glXSwapIntervalMESA");
     }
     glXMakeCurrent(display, None, NULL);
-    return gpu;
+    return &gpu->base;
 }
 
-void sol_gpu_destroy(sol_gpu_t *gpu) {
+static void sol__glx_destroy(sol_gpu_t *base) {
+    sol_gpu_glx_t *gpu = (sol_gpu_glx_t *)base;
     if (gpu == NULL) {
         return;
     }
@@ -187,7 +200,9 @@ void sol_gpu_destroy(sol_gpu_t *gpu) {
     free(gpu);
 }
 
-bool sol_gpu_exec(sol_gpu_t *gpu, const sol_cmd_list_t *cmds, int32_t width, int32_t height) {
+static bool sol__glx_exec(sol_gpu_t *base, const sol_cmd_list_t *cmds, int32_t width,
+                          int32_t height) {
+    sol_gpu_glx_t *gpu = (sol_gpu_glx_t *)base;
     bool ok;
     if (gpu == NULL || !glXMakeCurrent(gpu->display, gpu->window, gpu->context)) {
         return false;
@@ -197,7 +212,8 @@ bool sol_gpu_exec(sol_gpu_t *gpu, const sol_cmd_list_t *cmds, int32_t width, int
     return ok;
 }
 
-void sol_gpu_present(sol_gpu_t *gpu, bool vsync) {
+static void sol__glx_present(sol_gpu_t *base, bool vsync) {
+    sol_gpu_glx_t *gpu = (sol_gpu_glx_t *)base;
     int interval = vsync ? 1 : 0;
     if (gpu == NULL || !glXMakeCurrent(gpu->display, gpu->window, gpu->context)) {
         return;
@@ -216,6 +232,7 @@ void sol_gpu_present(sol_gpu_t *gpu, bool vsync) {
     glXMakeCurrent(gpu->display, None, NULL);
 }
 
-const char *sol_gpu_adapter_name(const sol_gpu_t *gpu) {
+static const char *sol__glx_adapter_name(const sol_gpu_t *base) {
+    const sol_gpu_glx_t *gpu = (const sol_gpu_glx_t *)base;
     return sol_gpu_gl_adapter_name(gpu != NULL ? gpu->gl : NULL);
 }

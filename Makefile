@@ -145,7 +145,8 @@ BENCH_RUNS    := $(addprefix run-bench-,$(BENCH_NAMES))
 ALL_FMT_FILES := $(wildcard $(INC_DIR)/*.h $(SRC_DIR)/*.c $(SRC_DIR)/*.h \
                  $(BACKEND_DIR)/*.c $(BACKEND_DIR)/*.h \
                  $(BACKEND_DIR)/linux/*.c $(BACKEND_DIR)/linux/*.h \
-                 $(BACKEND_DIR)/gpu/sol_gpu_gl*.c $(BACKEND_DIR)/gpu/sol_gpu_gl*.h \
+                 $(BACKEND_DIR)/macos/*.h \
+                 $(BACKEND_DIR)/gpu/*.c $(BACKEND_DIR)/gpu/*.h \
                  $(TEST_DIR)/gpu/*.c $(TOOLS_DIR)/*.c $(TEST_DIR)/*.c $(TEST_DIR)/*.h \
                  $(TEST_DIR)/fuzz/*.c $(EX_DIR)/*.c $(BENCH_DIR)/*.c)
 
@@ -463,30 +464,46 @@ endif
 VISUAL_BENCH_GPU_BIN := $(BIN_DIR)/visual_bench_gpu$(EXE)
 GPU_DIR := $(BACKEND_DIR)/gpu
 
-ifeq ($(IS_WINDOWS),1)
-    GPU_SRCS := $(BACKEND_SRC) $(GPU_DIR)/sol_gpu_d3d11.c
-    GPU_LIBS := $(BACKEND_LIBS) -ld3d11 -ldxgi
-else ifeq ($(IS_LINUX),1)
-    GPU_SRCS := $(BACKEND_DIR)/linux/sol_backend_x11.c $(GPU_DIR)/sol_gpu_glx.c $(GPU_DIR)/sol_gpu_gl.c
-    GPU_HDRS := $(BACKEND_DIR)/linux/sol_backend_x11.h $(GPU_DIR)/sol_gpu_gl.h $(GPU_DIR)/sol_gpu_gl_shaders.h
-    GPU_LIBS := -lX11 -lXext -lGL
-endif
-
 .PHONY: build-visual-bench-gpu visual-bench-gpu
 
-ifneq ($(strip $(GPU_SRCS)),)
-$(VISUAL_BENCH_GPU_BIN): $(STATIC_LIB) $(EX_DIR)/visual_bench.c $(BACKEND_SRC) \
-		$(BACKEND_DIR)/gpu/sol_gpu.c $(BACKEND_DIR)/gpu/sol_gpu_d3d11.c $(BACKEND_DIR)/gpu/sol_gpu_wgl.c
 ifeq ($(IS_WINDOWS),1)
+$(VISUAL_BENCH_GPU_BIN): $(STATIC_LIB) $(EX_DIR)/visual_bench.c $(BACKEND_SRC) \
+		$(GPU_DIR)/sol_gpu.c $(GPU_DIR)/sol_gpu_d3d11.c $(GPU_DIR)/sol_gpu_wgl.c
 	$(Q)$(call MKDIR_P,$(BIN_DIR))
-	$(call LOG,CC-GPU,visual_bench_gpu)
+	$(call LOG,CC-GPU,visual_bench_gpu (D3D11 + WGL))
 	$(Q)$(CC) $(CPPFLAGS) -I$(BACKEND_DIR) $(CFLAGS) -DSOL_USE_GPU \
-		$(EX_DIR)/visual_bench.c $(BACKEND_SRC) $(BACKEND_DIR)/gpu/sol_gpu.c \
-		$(BACKEND_DIR)/gpu/sol_gpu_d3d11.c $(BACKEND_DIR)/gpu/sol_gpu_wgl.c \
+		$(EX_DIR)/visual_bench.c $(BACKEND_SRC) $(GPU_DIR)/sol_gpu.c \
+		$(GPU_DIR)/sol_gpu_d3d11.c $(GPU_DIR)/sol_gpu_wgl.c \
 		$(STATIC_LIB) $(LDFLAGS) $(LDLIBS) $(BACKEND_LIBS) -ld3d11 -ldxgi -lopengl32 \
 		-o $(VISUAL_BENCH_GPU_BIN)
-else
-	$(call LOG,INFO,visual-bench-gpu currently targets Windows.)
+else ifeq ($(IS_LINUX),1)
+$(VISUAL_BENCH_GPU_BIN): $(STATIC_LIB) $(EX_DIR)/visual_bench.c \
+		$(BACKEND_DIR)/linux/sol_backend_x11.c $(GPU_DIR)/sol_gpu.c \
+		$(GPU_DIR)/sol_gpu_glx.c $(GPU_DIR)/sol_gpu_gl.c
+	$(Q)$(call MKDIR_P,$(BIN_DIR))
+	$(call LOG,CC-GPU,visual_bench_gpu (X11 + GLX))
+	$(Q)$(CC) $(CPPFLAGS) -I$(BACKEND_DIR) $(CFLAGS) -DSOL_USE_GPU \
+		$(EX_DIR)/visual_bench.c $(BACKEND_DIR)/linux/sol_backend_x11.c \
+		$(GPU_DIR)/sol_gpu.c $(GPU_DIR)/sol_gpu_glx.c $(GPU_DIR)/sol_gpu_gl.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LDLIBS) -lX11 -lXext -lGL -o $(VISUAL_BENCH_GPU_BIN)
+else ifeq ($(IS_MACOS),1)
+$(VISUAL_BENCH_GPU_BIN): $(STATIC_LIB) $(EX_DIR)/visual_bench.c \
+		$(BACKEND_DIR)/macos/sol_backend_cocoa.m $(GPU_DIR)/sol_gpu.c $(GPU_DIR)/sol_gpu_metal.m
+	$(Q)$(call MKDIR_P,$(BIN_DIR))
+	$(Q)$(call MKDIR_P,$(BUILD_ROOT)/gpu_mac)
+	$(call LOG,CC-GPU,visual_bench_gpu (Cocoa + Metal))
+	$(Q)$(CC) $(CPPFLAGS) -I$(BACKEND_DIR) $(CFLAGS) -DSOL_USE_GPU -c $(EX_DIR)/visual_bench.c \
+		-o $(BUILD_ROOT)/gpu_mac/vb.o
+	$(Q)$(CC) $(CPPFLAGS) -I$(BACKEND_DIR) $(CFLAGS) -DSOL_USE_GPU -c $(GPU_DIR)/sol_gpu.c \
+		-o $(BUILD_ROOT)/gpu_mac/sol_gpu.o
+	$(Q)$(CC) -Wall -Wextra -Werror -O2 -I$(INC_DIR) -I$(BACKEND_DIR) \
+		-c $(BACKEND_DIR)/macos/sol_backend_cocoa.m -o $(BUILD_ROOT)/gpu_mac/cocoa.o
+	$(Q)$(CC) -Wall -Wextra -Werror -O2 -I$(INC_DIR) -I$(BACKEND_DIR) \
+		-c $(GPU_DIR)/sol_gpu_metal.m -o $(BUILD_ROOT)/gpu_mac/metal.o
+	$(Q)$(CC) $(BUILD_ROOT)/gpu_mac/vb.o $(BUILD_ROOT)/gpu_mac/sol_gpu.o \
+		$(BUILD_ROOT)/gpu_mac/cocoa.o $(BUILD_ROOT)/gpu_mac/metal.o $(STATIC_LIB) \
+		$(LDFLAGS) $(LDLIBS) -framework Cocoa -framework Metal -framework QuartzCore \
+		-o $(VISUAL_BENCH_GPU_BIN)
 endif
 
 build-visual-bench-gpu: $(VISUAL_BENCH_GPU_BIN)
@@ -494,10 +511,6 @@ build-visual-bench-gpu: $(VISUAL_BENCH_GPU_BIN)
 visual-bench-gpu: build-visual-bench-gpu
 	$(call LOG,RUN-GPU,visual_bench_gpu)
 	$(Q)$(call RUN_PATH,$(VISUAL_BENCH_GPU_BIN))
-else
-build-visual-bench-gpu visual-bench-gpu:
-	$(call LOG,INFO,The GPU benchmark supports Windows D3D11 and Linux/X11 OpenGL.)
-endif
 
 ifeq ($(IS_LINUX),1)
 OPENGL_TEST_BIN := $(TEST_BIN_DIR)/gpu_opengl

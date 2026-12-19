@@ -89,6 +89,7 @@ jobs:
         run: |
           make MODE=release V=1 all test
           make MODE=release V=1 build-sandbox
+          make MODE=release V=1 build-visual-bench-gpu
 
   windows-msvc:
     name: Windows (MSVC cl.exe)
@@ -138,7 +139,9 @@ jobs:
         run: make CC=clang MODE=${{ matrix.mode }} V=1 all test
 
       - name: Build Cocoa + Metal Backend & Sandbox
-        run: make CC=clang MODE=${{ matrix.mode }} V=1 check-backends-macos
+        run: |
+          make CC=clang MODE=${{ matrix.mode }} V=1 check-backends-macos
+          make CC=clang MODE=${{ matrix.mode }} V=1 build-visual-bench-gpu
 
   freebsd:
     name: FreeBSD (Clang)

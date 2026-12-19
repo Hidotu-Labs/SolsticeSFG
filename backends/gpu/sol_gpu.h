@@ -12,7 +12,12 @@
 extern "C" {
 #endif
 
-typedef enum sol_gpu_api { SOL_GPU_AUTO = 0, SOL_GPU_D3D11, SOL_GPU_OPENGL } sol_gpu_api_t;
+typedef enum sol_gpu_api {
+    SOL_GPU_AUTO = 0,
+    SOL_GPU_D3D11,
+    SOL_GPU_OPENGL,
+    SOL_GPU_METAL
+} sol_gpu_api_t;
 
 typedef struct sol_gpu sol_gpu_t;
 
@@ -39,6 +44,7 @@ sol_gpu_api_t sol_gpu_get_api(const sol_gpu_t *gpu);
 
 sol_gpu_t *sol_gpu_create_d3d11(sol_window_t *win);
 sol_gpu_t *sol_gpu_create_gl(sol_window_t *win);
+sol_gpu_t *sol_gpu_create_metal(sol_window_t *win);
 
 #ifdef __cplusplus
 }

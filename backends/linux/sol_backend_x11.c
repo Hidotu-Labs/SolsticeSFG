@@ -560,6 +560,18 @@ void sol_window_restore(sol_window_t *win) {
     }
 }
 
+void sol_window_set_fullscreen(sol_window_t *win, bool fullscreen) {
+    if (win != NULL && win->dpy != NULL) {
+        Atom fs = XInternAtom(win->dpy, "_NET_WM_STATE_FULLSCREEN", False);
+        sol__x11_send_wm_state(win, fullscreen ? 1 : 0, fs, None);
+    }
+}
+
+bool sol_window_is_fullscreen(const sol_window_t *win) {
+    (void)win;
+    return false;
+}
+
 void sol_window_set_topmost(sol_window_t *win, bool topmost) {
     if (win != NULL && win->dpy != NULL) {
         sol__x11_send_wm_state(win, topmost ? 1 : 0, win->atom_above, None);

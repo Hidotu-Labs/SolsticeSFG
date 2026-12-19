@@ -381,6 +381,9 @@ static sol_gl_instance_t sol__gl_instance(const sol_cmd_t *c) {
         inst.rect[2] = (float)c->src_rect.w;
         inst.rect[3] = (float)c->src_rect.h;
         /* fall through */
+    case SOL_CMD_BLIT_GPU_TEX:
+        inst.kind = (uint32_t)SOL_CMD_BLIT_SURFACE;
+        /* fall through */
     case SOL_CMD_BLIT_SURFACE:
         inst.params[0] = c->bilinear ? 1.f : 0.f;
         inst.source[0] = (float)c->src_rect.x;
@@ -498,7 +501,7 @@ bool sol_gpu_gl_exec(sol_gpu_gl_t *gl, const sol_cmd_list_t *cmds, int32_t width
             sol__gl_scissor(gl, clip);
             continue;
         }
-        if (clip.w == 0 || c->kind < SOL_CMD_CLEAR || c->kind > SOL_CMD_BLIT_ALPHA_MASK) {
+        if (clip.w == 0 || c->kind < SOL_CMD_CLEAR || c->kind > SOL_CMD_BLIT_GPU_TEX) {
             continue;
         }
         if (c->kind == SOL_CMD_CLEAR) {
@@ -531,9 +534,17 @@ bool sol_gpu_gl_exec(sol_gpu_gl_t *gl, const sol_cmd_list_t *cmds, int32_t width
                 return false;
             }
             sampler = gl->nearest;
+        } else if (c->kind == SOL_CMD_BLIT_GPU_TEX) {
+            if (c->gpu_tex_id == 0u || c->mask_w <= 0 || c->mask_h <= 0 || c->src_rect.w <= 0 ||
+                c->src_rect.h <= 0) {
+                continue;
+            }
+            texture = (GLuint)c->gpu_tex_id;
+            sampler = gl->nearest;
         }
-        if (c->kind == SOL_CMD_BLIT_SURFACE && c->blend_mode >= SOL_BLEND_NONE &&
-            c->blend_mode <= SOL_BLEND_OVERLAY) {
+
+        if ((c->kind == SOL_CMD_BLIT_SURFACE || c->kind == SOL_CMD_BLIT_GPU_TEX) &&
+            c->blend_mode >= SOL_BLEND_NONE && c->blend_mode <= SOL_BLEND_OVERLAY) {
             blend = c->blend_mode;
         }
         if (blend > SOL_BLEND_SRC_OVER) {

@@ -348,6 +348,16 @@ void sol_window_restore(sol_window_t *win) {
     (void)win;
 }
 
+void sol_window_set_fullscreen(sol_window_t *win, bool fullscreen) {
+    (void)win;
+    (void)fullscreen;
+}
+
+bool sol_window_is_fullscreen(const sol_window_t *win) {
+    (void)win;
+    return false;
+}
+
 void sol_window_set_topmost(sol_window_t *win, bool topmost) {
     (void)win;
     (void)topmost;

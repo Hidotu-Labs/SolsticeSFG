@@ -861,6 +861,20 @@ static bool sol__wgl_exec(sol_gpu_t *base, const sol_cmd_list_t *cmds, int32_t w
             inst.uv1x = (float)(c->src_rect.x + c->src_rect.w) / (float)c->mask_w;
             inst.uv1y = (float)(c->src_rect.y + c->src_rect.h) / (float)c->mask_h;
             inst.col0 = c->color;
+        } else if (c->kind == SOL_CMD_BLIT_GPU_TEX && c->gpu_tex_id != 0u && c->mask_w > 0 &&
+                   c->mask_h > 0) {
+            tex = (GLuint)c->gpu_tex_id;
+            use_linear = c->bilinear;
+            inst.kind = 8u;
+            inst.x = (float)c->rect.x;
+            inst.y = (float)c->rect.y;
+            inst.w = (float)c->rect.w;
+            inst.h = (float)c->rect.h;
+            inst.uv0x = (float)c->src_rect.x / (float)c->mask_w;
+            inst.uv0y = (float)c->src_rect.y / (float)c->mask_h;
+            inst.uv1x = (float)(c->src_rect.x + c->src_rect.w) / (float)c->mask_w;
+            inst.uv1y = (float)(c->src_rect.y + c->src_rect.h) / (float)c->mask_h;
+            inst.col0 = c->color;
         } else {
             continue;
         }
