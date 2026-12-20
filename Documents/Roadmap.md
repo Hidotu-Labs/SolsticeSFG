@@ -248,9 +248,9 @@ Status legend:
 - [x] Direct hardware frame import for video playback: zero-copy external texture/surface binding beneath UI overlays.
 
 ### 10.3 Timeline, Keyframing & Animation Engine (`sol_anim.c`)
-- [ ] Standard easing functions: linear, quad, cubic, quartic, sine, exponential, and cubic Bezier curve evaluation (`(x1, y1, x2, y2)` CSS-style).
-- [ ] Property timeline tracks: animate integer/fixed-point values, colors, opacities, layout offsets, and camera coordinates over time.
-- [ ] Keyframe collection with automatic interpolation, looping modes (clamp, wrap, ping-pong), and frame-rate independent delta-time updates.
+- [x] Standard easing functions: linear, quad, cubic, quartic, sine, exponential, and cubic Bezier curve evaluation (`(x1, y1, x2, y2)` CSS-style).
+- [x] Property timeline tracks: animate integer/fixed-point values, colors, opacities, layout offsets, and camera coordinates over time.
+- [x] Keyframe collection with automatic interpolation, looping modes (clamp, wrap, ping-pong), and frame-rate independent delta-time updates.
 
 ### 10.4 Extended Image & Video Codecs
 - [ ] Baseline JPEG decoder (`sol_jpeg.c`): Huffman decoding, IDCT, YCbCr-to-RGB conversion in pure C99 without external libraries.

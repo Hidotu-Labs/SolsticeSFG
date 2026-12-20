@@ -1346,4 +1346,180 @@ SOL_API int32_t sol_mt_thread_count(void);
 SOL_API void sol_mt_parallel_for(int32_t start, int32_t end, int32_t min_grain, sol_mt_range_fn fn,
                                  void *user_data);
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ============================================================================
+ * Phase 10.3: Animation Engine, Easing, Curves, Keyframes & Springs (sol_anim.c)
+ * ============================================================================ */
+
+#define SOL_ANIM_FX16_ONE 65536
+
+typedef enum sol_ease_kind {
+    SOL_EASE_LINEAR = 0,
+    SOL_EASE_HOLD,
+    SOL_EASE_IN_QUAD,
+    SOL_EASE_OUT_QUAD,
+    SOL_EASE_IN_OUT_QUAD,
+    SOL_EASE_IN_CUBIC,
+    SOL_EASE_OUT_CUBIC,
+    SOL_EASE_IN_OUT_CUBIC,
+    SOL_EASE_IN_QUART,
+    SOL_EASE_OUT_QUART,
+    SOL_EASE_IN_OUT_QUART,
+    SOL_EASE_IN_SINE,
+    SOL_EASE_OUT_SINE,
+    SOL_EASE_IN_OUT_SINE,
+    SOL_EASE_IN_EXPO,
+    SOL_EASE_OUT_EXPO,
+    SOL_EASE_IN_OUT_EXPO,
+    SOL_EASE_IN_BACK,
+    SOL_EASE_OUT_BACK,
+    SOL_EASE_IN_OUT_BACK,
+    SOL_EASE_IN_ELASTIC,
+    SOL_EASE_OUT_ELASTIC,
+    SOL_EASE_IN_OUT_ELASTIC,
+    SOL_EASE_IN_BOUNCE,
+    SOL_EASE_OUT_BOUNCE,
+    SOL_EASE_IN_OUT_BOUNCE,
+    SOL_EASE_CUBIC_BEZIER,
+    SOL_EASE_CUSTOM
+} sol_ease_kind_t;
+
+typedef enum sol_anim_loop {
+    SOL_ANIM_CLAMP = 0,
+    SOL_ANIM_WRAP,
+    SOL_ANIM_PING_PONG
+} sol_anim_loop_t;
+
+typedef enum sol_anim_val_kind {
+    SOL_ANIM_VAL_I32 = 0,
+    SOL_ANIM_VAL_COLOR,
+    SOL_ANIM_VAL_POINT,
+    SOL_ANIM_VAL_RECT
+} sol_anim_val_kind_t;
+
+typedef struct sol_bezier {
+    int32_t x1_fp16;
+    int32_t y1_fp16;
+    int32_t x2_fp16;
+    int32_t y2_fp16;
+} sol_bezier_t;
+
+#define SOL_BEZIER(x1, y1, x2, y2) ((sol_bezier_t){(x1), (y1), (x2), (y2)})
+
+typedef int32_t (*sol_ease_fn)(int32_t t_fp16, void *user_data);
+
+typedef struct sol_keyframe {
+    int64_t time;
+    int32_t v0; /* i32 / fx16 / color / point.x / rect.x */
+    int32_t v1; /* point.y / rect.y */
+    int32_t v2; /* rect.w */
+    int32_t v3; /* rect.h */
+    sol_ease_kind_t ease;
+    sol_bezier_t bezier;
+    sol_ease_fn custom_ease;
+    void *custom_user;
+} sol_keyframe_t;
+
+typedef struct sol_anim_track {
+    const sol_keyframe_t *frames;
+    size_t count;
+    sol_anim_val_kind_t val_kind;
+    sol_anim_loop_t loop;
+    bool linear_gamma;
+} sol_anim_track_t;
+
+typedef struct sol_timeline {
+    int64_t time;
+    int64_t duration;
+    int32_t speed_fp16; /* SOL_ANIM_FX16_ONE = 1.0x, negative = reverse */
+    sol_anim_loop_t loop;
+    bool playing;
+} sol_timeline_t;
+
+typedef struct sol_spring {
+    int32_t value_fp16;
+    int32_t velocity_fp16;
+    int32_t target_fp16;
+    int32_t stiffness_fp16;
+    int32_t damping_fp16;
+    int32_t precision_fp16;
+    bool settled;
+} sol_spring_t;
+
+typedef struct sol_tween {
+    int64_t elapsed;
+    int64_t delay;
+    int64_t duration;
+    sol_ease_kind_t ease;
+    sol_bezier_t bezier;
+    sol_ease_fn custom_ease;
+    void *custom_user;
+    sol_anim_loop_t loop;
+    bool playing;
+    bool finished;
+} sol_tween_t;
+
+/* Easing & Cubic Bezier */
+SOL_API int32_t sol_ease_eval(sol_ease_kind_t kind, int32_t t_fp16);
+SOL_API int32_t sol_bezier_eval(sol_bezier_t bezier, int32_t t_fp16);
+SOL_API int32_t sol_ease_eval_ex(sol_ease_kind_t kind, sol_bezier_t bezier, sol_ease_fn custom,
+                                 void *user_data, int32_t t_fp16);
+
+/* Value Interpolation */
+SOL_API int32_t sol_anim_lerp_i32(int32_t a, int32_t b, int32_t t_fp16);
+SOL_API sol_color_t sol_anim_lerp_color(sol_color_t a, sol_color_t b, int32_t t_fp16,
+                                        bool linear_gamma);
+SOL_API sol_point_t sol_anim_lerp_point(sol_point_t a, sol_point_t b, int32_t t_fp16);
+SOL_API sol_rect_t sol_anim_lerp_rect(sol_rect_t a, sol_rect_t b, int32_t t_fp16);
+
+/* Keyframe Helpers */
+SOL_API sol_keyframe_t sol_kf_i32(int64_t time, int32_t val, sol_ease_kind_t ease);
+SOL_API sol_keyframe_t sol_kf_color(int64_t time, sol_color_t color, sol_ease_kind_t ease);
+SOL_API sol_keyframe_t sol_kf_point(int64_t time, sol_point_t pt, sol_ease_kind_t ease);
+SOL_API sol_keyframe_t sol_kf_rect(int64_t time, sol_rect_t rect, sol_ease_kind_t ease);
+SOL_API sol_keyframe_t sol_kf_bezier(int64_t time, int32_t val, sol_bezier_t bezier);
+SOL_API sol_keyframe_t sol_kf_custom(int64_t time, int32_t val, sol_ease_fn fn, void *user_data);
+
+/* Stateless / Seekable Keyframe Tracks */
+SOL_API sol_status_t sol_track_init(sol_anim_track_t *track, const sol_keyframe_t *frames,
+                                    size_t count, sol_anim_val_kind_t val_kind,
+                                    sol_anim_loop_t loop);
+SOL_API int32_t sol_track_eval_i32(const sol_anim_track_t *track, int64_t time);
+SOL_API sol_color_t sol_track_eval_color(const sol_anim_track_t *track, int64_t time);
+SOL_API sol_point_t sol_track_eval_point(const sol_anim_track_t *track, int64_t time);
+SOL_API sol_rect_t sol_track_eval_rect(const sol_anim_track_t *track, int64_t time);
+
+/* Multi-Track Timeline Playback Head */
+SOL_API void sol_timeline_init(sol_timeline_t *tl, int64_t duration, sol_anim_loop_t loop);
+SOL_API void sol_timeline_play(sol_timeline_t *tl);
+SOL_API void sol_timeline_pause(sol_timeline_t *tl);
+SOL_API void sol_timeline_reset(sol_timeline_t *tl);
+SOL_API void sol_timeline_seek(sol_timeline_t *tl, int64_t time);
+SOL_API int64_t sol_timeline_step(sol_timeline_t *tl, int64_t dt);
+
+/* Damped Harmonic Spring (Velocity-Preserving Retargeting) */
+SOL_API void sol_spring_init(sol_spring_t *s, int32_t initial_fp16, int32_t stiffness,
+                             int32_t damping);
+SOL_API void sol_spring_retarget(sol_spring_t *s, int32_t target_fp16);
+SOL_API void sol_spring_snap(sol_spring_t *s, int32_t value_fp16);
+SOL_API int32_t sol_spring_step(sol_spring_t *s, uint32_t dt_ms);
+SOL_API bool sol_spring_is_settled(const sol_spring_t *s);
+
+/* One-Shot / Stagger Tween */
+SOL_API void sol_tween_init(sol_tween_t *tw, int64_t delay, int64_t duration, sol_ease_kind_t ease,
+                            sol_anim_loop_t loop);
+SOL_API void sol_tween_restart(sol_tween_t *tw);
+SOL_API int32_t sol_tween_eval(const sol_tween_t *tw);
+SOL_API int32_t sol_tween_step(sol_tween_t *tw, int64_t dt);
+SOL_API int32_t sol_tween_lerp_i32(const sol_tween_t *tw, int32_t from, int32_t to);
+SOL_API sol_color_t sol_tween_lerp_color(const sol_tween_t *tw, sol_color_t from, sol_color_t to,
+                                         bool linear_gamma);
+
+#ifdef __cplusplus
+}
+#endif
+
 #endif /* SOLSTICESFG_H */

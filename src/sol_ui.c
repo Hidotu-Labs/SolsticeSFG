@@ -691,7 +691,7 @@ SOL_PRIVATE void sol__ui_update_slider_from_x(sol_widget_t *w, int32_t mx) {
     }
 }
 
-SOL_PRIVATE void sol__ui_step_anims(sol_widget_t *w, int depth) {
+SOL_PRIVATE void sol__ui_step_anims(sol_widget_t *w, uint32_t dt_ms, int depth) {
     sol_node_t *ch;
     if (w == NULL || depth >= SOL__UI_MAX_DEPTH) {
         return;
@@ -699,14 +699,22 @@ SOL_PRIVATE void sol__ui_step_anims(sol_widget_t *w, int depth) {
     if (w->kind == SOL_WIDGET_TOGGLE || w->kind == SOL_WIDGET_CHECKBOX ||
         w->kind == SOL_WIDGET_RADIO) {
         uint8_t target = w->checked ? 255u : 0u;
+        uint32_t step = (dt_ms * 2220u + 500u) / 1000u;
+        if (step < 1u && dt_ms > 0u) {
+            step = 1u;
+        }
+        if (step > 255u) {
+            step = 255u;
+        }
         if (w->anim_t < target) {
-            w->anim_t = (w->anim_t + 36u > 255u) ? 255u : (uint8_t)(w->anim_t + 36u);
+            uint32_t nv = (uint32_t)w->anim_t + step;
+            w->anim_t = (nv > 255u) ? 255u : (uint8_t)nv;
         } else if (w->anim_t > target) {
-            w->anim_t = (w->anim_t < 36u) ? 0u : (uint8_t)(w->anim_t - 36u);
+            w->anim_t = (w->anim_t < step) ? 0u : (uint8_t)((uint32_t)w->anim_t - step);
         }
     }
     for (ch = w->node.first_child; ch != NULL; ch = ch->next_sibling) {
-        sol__ui_step_anims((sol_widget_t *)ch, depth + 1);
+        sol__ui_step_anims((sol_widget_t *)ch, dt_ms, depth + 1);
     }
 }
 
@@ -904,6 +912,7 @@ void sol_ui_step(sol_ui_ctx_t *ctx, sol_widget_t *root, sol_rect_t bounds,
     bool l_down;
     bool l_pressed;
     bool l_released;
+    uint32_t dt_ms = 16u;
 
     if (ctx == NULL || root == NULL) {
         return;
@@ -917,6 +926,10 @@ void sol_ui_step(sol_ui_ctx_t *ctx, sol_widget_t *root, sol_rect_t bounds,
 
     if (input == NULL) {
         return;
+    }
+    if (input->now_ms > 0u && ctx->now_ms > 0u && input->now_ms >= ctx->now_ms) {
+        uint64_t diff_ms = input->now_ms - ctx->now_ms;
+        dt_ms = (diff_ms > 100u) ? 100u : (uint32_t)diff_ms;
     }
     ctx->now_ms = input->now_ms;
 
@@ -1255,7 +1268,7 @@ void sol_ui_step(sol_ui_ctx_t *ctx, sol_widget_t *root, sol_rect_t bounds,
         }
     }
 
-    sol__ui_step_anims(root, 0);
+    sol__ui_step_anims(root, dt_ms, 0);
     ctx->prev_mouse_x = input->mouse_x;
     ctx->prev_mouse_y = input->mouse_y;
 }
