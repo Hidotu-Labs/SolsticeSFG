@@ -380,7 +380,12 @@ static sol_gl_instance_t sol__gl_instance(const sol_cmd_t *c) {
         inst.rect[1] = (float)c->y0;
         inst.rect[2] = (float)c->src_rect.w;
         inst.rect[3] = (float)c->src_rect.h;
-        /* fall through */
+        inst.params[0] = c->bilinear ? 1.f : 0.f;
+        inst.source[0] = (float)c->src_rect.x;
+        inst.source[1] = (float)c->src_rect.y;
+        inst.source[2] = inst.source[0] + (float)c->src_rect.w;
+        inst.source[3] = inst.source[1] + (float)c->src_rect.h;
+        break;
     case SOL_CMD_BLIT_GPU_TEX:
         inst.kind = (uint32_t)SOL_CMD_BLIT_SURFACE;
         /* fall through */

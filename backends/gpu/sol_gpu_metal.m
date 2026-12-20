@@ -352,14 +352,14 @@ static void sol__mtl_destroy(sol_gpu_t *base) {
             gpu->tex_cache[i].tex = nil;
         }
         sol__mtl_release_targets(gpu);
-#if !__has_feature(objc_arc)
-        [gpu->dummy_tex release];
-        [gpu->inst_buf release];
-        [gpu->samp_linear release];
-        [gpu->samp_point release];
-        [gpu->pso_blur_h release];
-        [gpu->pso_uber release];
-#endif
+        gpu->dummy_tex = nil;
+        #if !__has_feature(objc_arc)
+                [gpu->inst_buf release];
+                [gpu->samp_linear release];
+                [gpu->samp_point release];
+                [gpu->pso_blur_h release];
+                [gpu->pso_uber release];
+        #endif
     }
     free(gpu->inst_cpu);
     free(gpu);
