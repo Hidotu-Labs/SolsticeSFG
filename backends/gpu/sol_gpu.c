@@ -12,9 +12,6 @@ sol_gpu_t *sol_gpu_create_api(sol_window_t *win, sol_gpu_api_t api) {
         }
     }
 #endif
-    if (api == SOL_GPU_AUTO || api == SOL_GPU_OPENGL) {
-        return sol_gpu_create_gl(win);
-    }
 #ifdef __APPLE__
     if (api == SOL_GPU_AUTO || api == SOL_GPU_METAL) {
         return sol_gpu_create_metal(win);
