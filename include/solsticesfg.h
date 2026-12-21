@@ -718,10 +718,6 @@ SOL_API sol_status_t sol_font_load_ttf_file(sol_font_t *font, const char *path,
                                             int32_t default_px_height, sol_arena_t *arena);
 #endif
 
-#ifdef __cplusplus
-}
-#endif
-
 /* ============================================================================
  * Phase 10.2: 2D Render Command Stream (sol_cmd.c)
  * ============================================================================ */
@@ -1157,6 +1153,8 @@ typedef enum sol_widget_kind {
 typedef struct sol_widget sol_widget_t;
 typedef void (*sol_widget_draw_fn)(const sol_widget_t *w, sol_surface_t *surf, sol_rect_t rect,
                                    void *user_data);
+typedef void (*sol_widget_record_fn)(const sol_widget_t *w, sol_cmd_list_t *cmds, sol_rect_t rect,
+                                     void *user_data);
 
 struct sol_widget {
     sol_node_t node; /* Must remain first member (embedded intrusive tree node) */
@@ -1205,10 +1203,13 @@ struct sol_widget {
     size_t cursor_byte;
     size_t sel_anchor;
     size_t sel_active;
+    int32_t input_scroll_x;
 
     /* Scroll container */
     int32_t scroll_y;
     int32_t content_h;
+    bool sb_dragging;
+    int32_t sb_drag_off_y;
 
     /* Draggable floating Window */
     bool closed;
@@ -1236,6 +1237,7 @@ struct sol_widget {
     bool close_on_backdrop;
     /* Custom Canvas Draw Callback */
     sol_widget_draw_fn on_draw;
+    sol_widget_record_fn on_record;
     void *draw_user;
 };
 
@@ -1345,10 +1347,6 @@ SOL_API void sol_mt_shutdown(void);
 SOL_API int32_t sol_mt_thread_count(void);
 SOL_API void sol_mt_parallel_for(int32_t start, int32_t end, int32_t min_grain, sol_mt_range_fn fn,
                                  void *user_data);
-
-#ifdef __cplusplus
-extern "C" {
-#endif
 
 /* ============================================================================
  * Phase 10.3: Animation Engine, Easing, Curves, Keyframes & Springs (sol_anim.c)

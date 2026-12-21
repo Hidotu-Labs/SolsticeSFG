@@ -4,9 +4,18 @@
  * Constants & Internal Structures
  * ============================================================================ */
 
-#define SOL__TTF_ATLAS_W 512
-#define SOL__TTF_ATLAS_H 512
-#define SOL__TTF_CACHE_SLOTS 256
+#ifndef SOL_TTF_ATLAS_W
+    #define SOL_TTF_ATLAS_W 512
+#endif
+#ifndef SOL_TTF_ATLAS_H
+    #define SOL_TTF_ATLAS_H 512
+#endif
+#ifndef SOL_TTF_CACHE_SLOTS
+    #define SOL_TTF_CACHE_SLOTS 256
+#endif
+#define SOL__TTF_ATLAS_W SOL_TTF_ATLAS_W
+#define SOL__TTF_ATLAS_H SOL_TTF_ATLAS_H
+#define SOL__TTF_CACHE_SLOTS SOL_TTF_CACHE_SLOTS
 #define SOL__TTF_MAX_EDGES 4096
 #define SOL__TTF_MAX_GLYPH_DIM 640
 #define SOL__TTF_MAX_COMPOUND 8

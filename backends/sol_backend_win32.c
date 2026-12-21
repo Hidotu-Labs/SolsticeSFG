@@ -39,6 +39,7 @@ struct sol_window {
     uint32_t q_head;
     uint32_t q_tail;
     uint16_t high_surrogate;
+    int32_t wheel_accum;
     bool destroyed;
     bool appbar_registered;
 
@@ -459,16 +460,22 @@ static LRESULT CALLBACK sol__win32_proc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
 
     case WM_MOUSEWHEEL: {
         POINT pt;
-        sol_event_t ev;
-        memset(&ev, 0, sizeof(ev));
-        pt.x = (LONG)(int16_t)LOWORD(lparam);
-        pt.y = (LONG)(int16_t)HIWORD(lparam);
-        ScreenToClient(hwnd, &pt);
-        ev.type = SOL_EVENT_MOUSE_WHEEL;
-        ev.x = (int32_t)pt.x;
-        ev.y = (int32_t)pt.y;
-        ev.wheel_delta = (int32_t)(int16_t)HIWORD(wparam) / 120;
-        sol__win32_push_event(win, &ev);
+        int32_t steps;
+        win->wheel_accum += (int32_t)(int16_t)HIWORD(wparam);
+        steps = win->wheel_accum / 120;
+        if (steps != 0) {
+            sol_event_t ev;
+            win->wheel_accum -= steps * 120;
+            memset(&ev, 0, sizeof(ev));
+            pt.x = (LONG)(int16_t)LOWORD(lparam);
+            pt.y = (LONG)(int16_t)HIWORD(lparam);
+            ScreenToClient(hwnd, &pt);
+            ev.type = SOL_EVENT_MOUSE_WHEEL;
+            ev.x = (int32_t)pt.x;
+            ev.y = (int32_t)pt.y;
+            ev.wheel_delta = steps;
+            sol__win32_push_event(win, &ev);
+        }
         return 0;
     }
 

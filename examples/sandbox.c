@@ -852,7 +852,7 @@ static void render_scene_typography(sol_surface_t *surf, txt_showcase_state_t *t
  * Scene 8: Ultimate UI & Layout Tree Stress-Test (All Widgets Live)
  * ============================================================================ */
 
-#define UI_SCROLL_ITEMS 24
+#define UI_SCROLL_ITEMS 48
 
 typedef struct ui_test_state {
     sol_ui_ctx_t ctx;
@@ -1639,6 +1639,12 @@ int main(int argc, char **argv) {
                     if (s_anim.speed_pct > 300) {
                         s_anim.speed_pct = 300;
                     }
+                } else if (active_tab == 7) {
+                    printf("[WHEEL] d=%d xy=(%d,%d) hot=%d scroll_y=%d ch=%d cr_h=%d\n",
+                           (int)ev.wheel_delta, (int)mouse_x, (int)mouse_y,
+                           (s_ui.ctx.hot != NULL) ? (int)s_ui.ctx.hot->kind : -1,
+                           (int)s_ui.scroll_box.scroll_y, (int)s_ui.scroll_box.content_h,
+                           (int)s_ui.scroll_box.node.content_rect.h);
                 } else if (active_tab != 7) {
                     radius += ev.wheel_delta * 8;
                     if (radius < 16) {
@@ -1718,6 +1724,10 @@ int main(int argc, char **argv) {
             default:
                 break;
             }
+            s_app.active_tab = active_tab;
+            s_app.mouse_x = mouse_x;
+            s_app.mouse_y = mouse_y;
+            s_app.radius = radius;
         }
 
         {

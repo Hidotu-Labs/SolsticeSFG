@@ -735,10 +735,6 @@ SOL_API sol_status_t sol_font_load_ttf_file(sol_font_t *font, const char *path,
                                             int32_t default_px_height, sol_arena_t *arena);
 #endif
 
-#ifdef __cplusplus
-}
-#endif
-
 /* ============================================================================
  * Phase 10.2: 2D Render Command Stream (sol_cmd.c)
  * ============================================================================ */
@@ -1174,6 +1170,8 @@ typedef enum sol_widget_kind {
 typedef struct sol_widget sol_widget_t;
 typedef void (*sol_widget_draw_fn)(const sol_widget_t *w, sol_surface_t *surf, sol_rect_t rect,
                                    void *user_data);
+typedef void (*sol_widget_record_fn)(const sol_widget_t *w, sol_cmd_list_t *cmds, sol_rect_t rect,
+                                     void *user_data);
 
 struct sol_widget {
     sol_node_t node; /* Must remain first member (embedded intrusive tree node) */
@@ -1222,10 +1220,13 @@ struct sol_widget {
     size_t cursor_byte;
     size_t sel_anchor;
     size_t sel_active;
+    int32_t input_scroll_x;
 
     /* Scroll container */
     int32_t scroll_y;
     int32_t content_h;
+    bool sb_dragging;
+    int32_t sb_drag_off_y;
 
     /* Draggable floating Window */
     bool closed;
@@ -1253,6 +1254,7 @@ struct sol_widget {
     bool close_on_backdrop;
     /* Custom Canvas Draw Callback */
     sol_widget_draw_fn on_draw;
+    sol_widget_record_fn on_record;
     void *draw_user;
 };
 
@@ -1362,10 +1364,6 @@ SOL_API void sol_mt_shutdown(void);
 SOL_API int32_t sol_mt_thread_count(void);
 SOL_API void sol_mt_parallel_for(int32_t start, int32_t end, int32_t min_grain, sol_mt_range_fn fn,
                                  void *user_data);
-
-#ifdef __cplusplus
-extern "C" {
-#endif
 
 /* ============================================================================
  * Phase 10.3: Animation Engine, Easing, Curves, Keyframes & Springs (sol_anim.c)
@@ -11661,9 +11659,18 @@ sol_status_t sol_font_load_ttf_file(sol_font_t *font, const char *path, int32_t 
  * Constants & Internal Structures
  * ============================================================================ */
 
-#define SOL__TTF_ATLAS_W 512
-#define SOL__TTF_ATLAS_H 512
-#define SOL__TTF_CACHE_SLOTS 256
+#ifndef SOL_TTF_ATLAS_W
+    #define SOL_TTF_ATLAS_W 512
+#endif
+#ifndef SOL_TTF_ATLAS_H
+    #define SOL_TTF_ATLAS_H 512
+#endif
+#ifndef SOL_TTF_CACHE_SLOTS
+    #define SOL_TTF_CACHE_SLOTS 256
+#endif
+#define SOL__TTF_ATLAS_W SOL_TTF_ATLAS_W
+#define SOL__TTF_ATLAS_H SOL_TTF_ATLAS_H
+#define SOL__TTF_CACHE_SLOTS SOL_TTF_CACHE_SLOTS
 #define SOL__TTF_MAX_EDGES 4096
 #define SOL__TTF_MAX_GLYPH_DIM 640
 #define SOL__TTF_MAX_COMPOUND 8
@@ -15735,6 +15742,96 @@ SOL_PRIVATE void sol__ui_apply_scrolls(sol_widget_t *w, int depth) {
     }
 }
 
+SOL_PRIVATE bool sol__ui_scroll_geom(const sol_widget_t *w, sol_rect_t *out_track,
+                                     sol_rect_t *out_thumb, int32_t *out_max_scroll) {
+    sol_rect_t r = w->node.rect;
+    sol_rect_t cr = w->node.content_rect;
+    int32_t max_s;
+    int32_t thumb_h;
+    int32_t thumb_y;
+
+    if (w->kind != SOL_WIDGET_SCROLL || w->content_h <= cr.h || cr.h <= 8) {
+        return false;
+    }
+    max_s = w->content_h - cr.h;
+    thumb_h = SOL_MAX(20, (int32_t)(((int64_t)cr.h * cr.h) / w->content_h));
+    if (thumb_h > cr.h) {
+        thumb_h = cr.h;
+    }
+    thumb_y = cr.y + (int32_t)(((int64_t)(cr.h - thumb_h) * w->scroll_y) / SOL_MAX(1, max_s));
+
+    if (out_track != NULL) {
+        *out_track = SOL_RECT(r.x + r.w - 14, cr.y, 14, cr.h);
+    }
+    if (out_thumb != NULL) {
+        *out_thumb = SOL_RECT(r.x + r.w - 14, thumb_y, 14, thumb_h);
+    }
+    if (out_max_scroll != NULL) {
+        *out_max_scroll = max_s;
+    }
+    return true;
+}
+
+SOL_PRIVATE void sol__ui_scroll_set(sol_widget_t *w, int32_t new_scroll_y) {
+    int32_t max_s = w->content_h - w->node.content_rect.h;
+    int32_t old_s = w->scroll_y;
+    int32_t delta;
+    sol_node_t *ch;
+
+    if (max_s < 0) {
+        max_s = 0;
+    }
+    if (new_scroll_y < 0) {
+        new_scroll_y = 0;
+    } else if (new_scroll_y > max_s) {
+        new_scroll_y = max_s;
+    }
+    if (new_scroll_y == old_s) {
+        return;
+    }
+    w->scroll_y = new_scroll_y;
+    w->changed = true;
+    delta = new_scroll_y - old_s;
+    for (ch = w->node.first_child; ch != NULL; ch = ch->next_sibling) {
+        if (!ch->style.hidden && !ch->style.floating) {
+            sol__ui_shift_subtree(ch, 0, -delta, 0);
+        }
+    }
+}
+
+SOL_PRIVATE void sol__ui_input_sync_scroll(const sol_ui_ctx_t *ctx, sol_widget_t *w) {
+    sol_font_t *f = sol__ui_font(ctx, w);
+    int32_t inner_w = SOL_MAX(1, w->node.rect.w - 16);
+    sol_text_style_t st;
+    sol_text_metrics_t m;
+    sol_rect_t cr;
+    int32_t max_sx;
+
+    if (w->kind != SOL_WIDGET_TEXT_INPUT || w->input_buf == NULL || f == NULL ||
+        w->input_len == 0u) {
+        w->input_scroll_x = 0;
+        return;
+    }
+    st = sol_text_style_default(ctx->theme.text);
+    st.px_height = sol__ui_font_px(ctx, w);
+    sol_text_measure(f, w->input_buf, w->input_len, &st, 0, SOL_WRAP_NONE, &m);
+    max_sx = m.width + 4 - inner_w;
+    if (max_sx < 0) {
+        max_sx = 0;
+    }
+    cr = sol_text_cursor_rect(f, w->input_buf, w->input_len, &st, 0, SOL_WRAP_NONE, w->cursor_byte);
+    if (cr.x - w->input_scroll_x > inner_w - 4) {
+        w->input_scroll_x = cr.x - (inner_w - 4);
+    } else if (cr.x - w->input_scroll_x < 0) {
+        w->input_scroll_x = cr.x;
+    }
+    if (w->input_scroll_x < 0) {
+        w->input_scroll_x = 0;
+    } else if (w->input_scroll_x > max_sx) {
+        w->input_scroll_x = max_sx;
+    }
+}
+
 /* ============================================================================
  * Hit-Testing (Respects Scroll Clip & Floating Windows)
  * ============================================================================ */
@@ -16137,12 +16234,7 @@ void sol_ui_step(sol_ui_ctx_t *ctx, sol_widget_t *root, sol_rect_t bounds,
     if (input->wheel_y != 0 && hit != NULL) {
         sol_widget_t *sc = sol__ui_find_scroll_ancestor(hit);
         if (sc != NULL) {
-            int32_t old_s = sc->scroll_y;
-            sc->scroll_y -= input->wheel_y * 28;
-            sol__ui_apply_scrolls(sc, 0);
-            if (sc->scroll_y != old_s) {
-                sc->changed = true;
-            }
+            sol__ui_scroll_set(sc, sc->scroll_y - input->wheel_y * 28);
         }
     }
 
@@ -16184,15 +16276,36 @@ void sol_ui_step(sol_ui_ctx_t *ctx, sol_widget_t *root, sol_rect_t bounds,
                 act->focused = true;
                 if (act->kind == SOL_WIDGET_SLIDER) {
                     sol__ui_update_slider_from_x(act, input->mouse_x);
+                } else if (act->kind == SOL_WIDGET_SCROLL) {
+                    sol_rect_t track;
+                    sol_rect_t thumb;
+                    int32_t max_s = 0;
+                    if (sol__ui_scroll_geom(act, &track, &thumb, &max_s) &&
+                        sol_rect_contains_point(track, input->mouse_x, input->mouse_y)) {
+                        act->sb_dragging = true;
+                        if (sol_rect_contains_point(thumb, input->mouse_x, input->mouse_y)) {
+                            act->sb_drag_off_y = input->mouse_y - thumb.y;
+                        } else {
+                            int32_t travel = SOL_MAX(1, track.h - thumb.h);
+                            int32_t rel = input->mouse_y - track.y - (thumb.h / 2);
+                            if (rel < 0) {
+                                rel = 0;
+                            } else if (rel > travel) {
+                                rel = travel;
+                            }
+                            act->sb_drag_off_y = thumb.h / 2;
+                            sol__ui_scroll_set(act, (int32_t)(((int64_t)rel * max_s) / travel));
+                        }
+                    }
                 } else if (act->kind == SOL_WIDGET_TEXT_INPUT && act->input_buf != NULL) {
                     sol_font_t *f = sol__ui_font(ctx, act);
                     if (f != NULL) {
                         sol_text_style_t tst = sol_text_style_default(ctx->theme.text);
                         tst.px_height = sol__ui_font_px(ctx, act);
-                        size_t idx = sol_text_hit_test(f, act->input_buf, act->input_len, &tst,
-                                                       act->node.rect.w - 16, SOL_WRAP_NONE,
-                                                       input->mouse_x - (act->node.rect.x + 8),
-                                                       input->mouse_y - (act->node.rect.y + 6));
+                        size_t idx = sol_text_hit_test(
+                            f, act->input_buf, act->input_len, &tst, 0, SOL_WRAP_NONE,
+                            (input->mouse_x - (act->node.rect.x + 8)) + act->input_scroll_x,
+                            input->mouse_y - (act->node.rect.y + 6));
                         if (ctx->click_streak == 2u) {
                             sol__ui_select_word(act, idx);
                         } else if (ctx->click_streak >= 3u) {
@@ -16255,6 +16368,27 @@ void sol_ui_step(sol_ui_ctx_t *ctx, sol_widget_t *root, sol_rect_t bounds,
         act->pressed = true;
         if (act->kind == SOL_WIDGET_SLIDER) {
             sol__ui_update_slider_from_x(act, input->mouse_x);
+        } else if (act->kind == SOL_WIDGET_SCROLL) {
+            sol_rect_t track;
+            sol_rect_t thumb;
+            int32_t max_s = 0;
+            if (sol__ui_scroll_geom(act, &track, &thumb, &max_s) &&
+                sol_rect_contains_point(track, input->mouse_x, input->mouse_y)) {
+                act->sb_dragging = true;
+                if (sol_rect_contains_point(thumb, input->mouse_x, input->mouse_y)) {
+                    act->sb_drag_off_y = input->mouse_y - thumb.y;
+                } else {
+                    int32_t travel = SOL_MAX(1, track.h - thumb.h);
+                    int32_t rel = input->mouse_y - track.y - (thumb.h / 2);
+                    if (rel < 0) {
+                        rel = 0;
+                    } else if (rel > travel) {
+                        rel = travel;
+                    }
+                    act->sb_drag_off_y = thumb.h / 2;
+                    sol__ui_scroll_set(act, (int32_t)(((int64_t)rel * max_s) / travel));
+                }
+            }
         } else if (act->kind == SOL_WIDGET_TEXT_INPUT && act->input_buf != NULL &&
                    ctx->click_streak == 1u) {
             sol_font_t *f = sol__ui_font(ctx, act);
@@ -16292,6 +16426,9 @@ void sol_ui_step(sol_ui_ctx_t *ctx, sol_widget_t *root, sol_rect_t bounds,
 
     if (l_released && ctx->active != NULL) {
         sol_widget_t *act = ctx->active;
+        if (act->kind == SOL_WIDGET_SCROLL) {
+            act->sb_dragging = false;
+        }
         if (act->kind == SOL_WIDGET_WINDOW) {
             if (act->dragging && ctx->snap_zone != 0) {
                 int32_t px = (act->node.parent != NULL) ? act->node.parent->rect.x : bounds.x;
@@ -16452,7 +16589,9 @@ void sol_ui_step(sol_ui_ctx_t *ctx, sol_widget_t *root, sol_rect_t bounds,
             }
         }
     }
-
+    if (ctx->focused != NULL && ctx->focused->kind == SOL_WIDGET_TEXT_INPUT) {
+        sol__ui_input_sync_scroll(ctx, ctx->focused);
+    }
     sol__ui_step_anims(root, dt_ms, 0);
     ctx->prev_mouse_x = input->mouse_x;
     ctx->prev_mouse_y = input->mouse_y;
@@ -16501,7 +16640,8 @@ SOL_PRIVATE void sol__ui_emit_text(sol_surface_t *surf, sol_cmd_list_t *cmds, so
 }
 
 SOL_PRIVATE void sol__ui_emit_widget_self(const sol_ui_ctx_t *ctx, const sol_widget_t *w,
-                                          sol_surface_t *surf, sol_cmd_list_t *cmds) {
+                                          sol_surface_t *surf, sol_cmd_list_t *cmds,
+                                          sol_rect_t active_clip) {
     sol_rect_t r = w->node.rect;
     sol_font_t *f = sol__ui_font(ctx, w);
     int32_t rad = sol__ui_radius(ctx, w);
@@ -16538,18 +16678,18 @@ SOL_PRIVATE void sol__ui_emit_widget_self(const sol_ui_ctx_t *ctx, const sol_wid
         if (w->border_px > 0 && SOL_COLOR_A(brd) > 0u) {
             sol__ui_emit_draw_rrect(surf, cmds, r, rad, w->border_px, brd);
         }
-        if (w->kind == SOL_WIDGET_SCROLL && w->content_h > w->node.content_rect.h &&
-            w->node.content_rect.h > 8) {
-            sol_rect_t cr = w->node.content_rect;
-            int32_t sb_x = r.x + r.w - 8;
-            int32_t max_s = w->content_h - cr.h;
-            int32_t thumb_h = SOL_MAX(20, (int32_t)(((int64_t)cr.h * cr.h) / w->content_h));
-            int32_t thumb_y =
-                cr.y + (int32_t)(((int64_t)(cr.h - thumb_h) * w->scroll_y) / SOL_MAX(1, max_s));
-            sol__ui_emit_fill_rrect(surf, cmds, SOL_RECT(sb_x, cr.y, 4, cr.h),
-                                    SOL_CORNERS(2, 2, 2, 2), SOL_ARGB(50, 255, 255, 255));
-            sol__ui_emit_fill_rrect(surf, cmds, SOL_RECT(sb_x, thumb_y, 4, thumb_h),
-                                    SOL_CORNERS(2, 2, 2, 2), th->accent);
+        if (w->kind == SOL_WIDGET_SCROLL) {
+            sol_rect_t track;
+            sol_rect_t thumb;
+            if (sol__ui_scroll_geom(w, &track, &thumb, NULL)) {
+                int32_t bar_w = w->sb_dragging ? 6 : 4;
+                int32_t bar_x = r.x + r.w - (w->sb_dragging ? 9 : 8);
+                sol_color_t thumb_col = w->sb_dragging ? th->accent_hover : th->accent;
+                sol__ui_emit_fill_rrect(surf, cmds, SOL_RECT(bar_x, track.y, bar_w, track.h),
+                                        SOL_CORNERS(3, 3, 3, 3), SOL_ARGB(50, 255, 255, 255));
+                sol__ui_emit_fill_rrect(surf, cmds, SOL_RECT(bar_x, thumb.y, bar_w, thumb.h),
+                                        SOL_CORNERS(3, 3, 3, 3), thumb_col);
+            }
         }
         break;
     }
@@ -16755,25 +16895,44 @@ SOL_PRIVATE void sol__ui_emit_widget_self(const sol_ui_ctx_t *ctx, const sol_wid
                 sol_text_style_t st =
                     sol_text_style_default(w->text_color ? w->text_color : th->text);
                 sol_text_metrics_t m;
+                sol_rect_t eff_clip = sol_rect_intersect(active_clip, inner);
+                sol_rect_t prev_clip = {0, 0, 0, 0};
                 int32_t ty;
+                int32_t draw_x;
+                int32_t draw_w;
                 st.px_height = px;
                 st.selection_bg = th->selection_bg;
                 st.sel_start = SOL_MIN(w->sel_anchor, w->sel_active);
                 st.sel_end = SOL_MAX(w->sel_anchor, w->sel_active);
                 sol_text_measure(f, w->input_buf, w->input_len, &st, 0, SOL_WRAP_NONE, &m);
                 ty = inner.y + (inner.h - m.height) / 2;
-                sol__ui_emit_text(surf, cmds, f, SOL_RECT(inner.x, ty, inner.w, inner.h),
-                                  w->input_buf, w->input_len, &st, SOL_ALIGN_LEFT, SOL_VALIGN_TOP,
-                                  SOL_WRAP_NONE);
-                if (w->focused && (((ctx->now_ms / 450u) & 1u) == 0u)) {
-                    sol_rect_t cr = sol_text_cursor_rect(f, w->input_buf, w->input_len, &st,
-                                                         inner.w, SOL_WRAP_NONE, w->cursor_byte);
-                    sol_rect_t caret_r = SOL_RECT(inner.x + cr.x, ty + cr.y, 2, cr.h);
-                    if (cmds != NULL) {
-                        sol_cmd_fill_rect(cmds, caret_r, th->accent);
-                    } else {
-                        sol_fill_rect(surf, caret_r, th->accent);
+                draw_x = inner.x - w->input_scroll_x;
+                draw_w = SOL_MAX(inner.w + w->input_scroll_x, m.width + 8);
+                if (cmds != NULL) {
+                    sol_cmd_set_clip(cmds, eff_clip);
+                } else {
+                    prev_clip = surf->clip;
+                    surf->clip = eff_clip;
+                }
+                if (eff_clip.w > 0 && eff_clip.h > 0) {
+                    sol__ui_emit_text(surf, cmds, f, SOL_RECT(draw_x, ty, draw_w, inner.h),
+                                      w->input_buf, w->input_len, &st, SOL_ALIGN_LEFT,
+                                      SOL_VALIGN_TOP, SOL_WRAP_NONE);
+                    if (w->focused && (((ctx->now_ms / 450u) & 1u) == 0u)) {
+                        sol_rect_t cr = sol_text_cursor_rect(f, w->input_buf, w->input_len, &st, 0,
+                                                             SOL_WRAP_NONE, w->cursor_byte);
+                        sol_rect_t caret_r = SOL_RECT(draw_x + cr.x, ty + cr.y, 2, cr.h);
+                        if (cmds != NULL) {
+                            sol_cmd_fill_rect(cmds, caret_r, th->accent);
+                        } else {
+                            sol_fill_rect(surf, caret_r, th->accent);
+                        }
                     }
+                }
+                if (cmds != NULL) {
+                    sol_cmd_set_clip(cmds, active_clip);
+                } else {
+                    surf->clip = prev_clip;
                 }
             } else {
                 if (w->placeholder != NULL) {
@@ -16929,14 +17088,20 @@ SOL_PRIVATE void sol__ui_emit_widget_self(const sol_ui_ctx_t *ctx, const sol_wid
     }
 
     case SOL_WIDGET_CANVAS: {
+        sol_rect_t inner =
+            (w->node.content_rect.w > 0 && w->node.content_rect.h > 0) ? w->node.content_rect : r;
         if (SOL_COLOR_A(w->bg_color) > 0u) {
             sol__ui_emit_fill_rrect(surf, cmds, r, SOL_CORNERS(rad, rad, rad, rad), w->bg_color);
         }
-        if (surf != NULL && w->on_draw != NULL) {
+        if (cmds != NULL && w->on_record != NULL) {
+            sol_rect_t c_clip = sol_rect_intersect(active_clip, inner);
+            if (c_clip.w > 0 && c_clip.h > 0) {
+                sol_cmd_set_clip(cmds, c_clip);
+                w->on_record(w, cmds, inner, w->draw_user);
+                sol_cmd_set_clip(cmds, active_clip);
+            }
+        } else if (surf != NULL && w->on_draw != NULL) {
             sol_rect_t prev_clip = surf->clip;
-            sol_rect_t inner = (w->node.content_rect.w > 0 && w->node.content_rect.h > 0)
-                                   ? w->node.content_rect
-                                   : r;
             sol_clip_intersect(surf, inner);
             if (surf->clip.w > 0 && surf->clip.h > 0) {
                 w->on_draw(w, surf, inner, w->draw_user);
@@ -16973,7 +17138,7 @@ SOL_PRIVATE void sol__ui_render_normal(const sol_ui_ctx_t *ctx, const sol_widget
         return;
     }
 
-    sol__ui_emit_widget_self(ctx, w, (cmds != NULL) ? NULL : surf, cmds);
+    sol__ui_emit_widget_self(ctx, w, (cmds != NULL) ? NULL : surf, cmds, surf->clip);
 
     if (w->kind == SOL_WIDGET_SCROLL || w->kind == SOL_WIDGET_WINDOW ||
         w->kind == SOL_WIDGET_MODAL) {

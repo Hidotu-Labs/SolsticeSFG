@@ -833,10 +833,9 @@ static bool sol__wgl_exec(sol_gpu_t *base, const sol_cmd_list_t *cmds, int32_t w
             n_inst++;
             n_batches++;
             continue;
-        } else if (c->kind == SOL_CMD_BLIT_SURFACE && c->src_surf != NULL) {
-            tex = sol__wgl_acquire_tex(gpu, c->src_surf->pixels, c->src_surf->width,
-                                       c->src_surf->height, c->src_surf->stride, false,
-                                       c->gpu_tex_id);
+        } else if (c->kind == SOL_CMD_BLIT_ALPHA_MASK && c->mask != NULL) {
+            tex = sol__wgl_acquire_tex(gpu, c->mask, c->mask_w, c->mask_h, c->mask_stride, true,
+                                       ((uint64_t)c->tex_version << 32) ^ c->gpu_tex_id);
             use_linear = c->bilinear;
             inst.kind = 8u;
             inst.x = (float)c->rect.x;
