@@ -17,7 +17,7 @@ static const char *const k_source_files[] = {
     "sol_simd.c", "sol_core.c", "sol_blend.c", "sol_draw.c", "sol_alloc.c",  "sol_format.c",
     "sol_aa.c",   "sol_fx.c",   "sol_path.c",  "sol_blit.c", "sol_image.c",  "sol_png.c",
     "sol_utf8.c", "sol_font.c", "sol_ttf.c",   "sol_text.c", "sol_layout.c", "sol_ui.c",
-    "sol_cmd.c",  "sol_mt.c",   "sol_anim.c"};
+    "sol_cmd.c",  "sol_mt.c",   "sol_anim.c",  "sol_gif.c"};
 
 static int has_c_or_h_ext(const char *name) {
     size_t len = strlen(name);

@@ -4,21 +4,47 @@
  * CRC32 & Adler32 Helpers
  * ============================================================================ */
 
+#define SOL__CRC_B0(i) (((i) & 0x01u) ? 0x77073096u : 0u)
+#define SOL__CRC_B1(i) (((i) & 0x02u) ? 0xEE0E612Cu : 0u)
+#define SOL__CRC_B2(i) (((i) & 0x04u) ? 0x076DC419u : 0u)
+#define SOL__CRC_B3(i) (((i) & 0x08u) ? 0x0EDB8832u : 0u)
+#define SOL__CRC_B4(i) (((i) & 0x10u) ? 0x1DB71064u : 0u)
+#define SOL__CRC_B5(i) (((i) & 0x20u) ? 0x3B6E20C8u : 0u)
+#define SOL__CRC_B6(i) (((i) & 0x40u) ? 0x76DC4190u : 0u)
+#define SOL__CRC_B7(i) (((i) & 0x80u) ? 0xEDB88320u : 0u)
+#define SOL__CRC_E(i)                                                                              \
+    (SOL__CRC_B0(i) ^ SOL__CRC_B1(i) ^ SOL__CRC_B2(i) ^ SOL__CRC_B3(i) ^ SOL__CRC_B4(i) ^          \
+     SOL__CRC_B5(i) ^ SOL__CRC_B6(i) ^ SOL__CRC_B7(i))
+#define SOL__CRC_R4(b) SOL__CRC_E(b), SOL__CRC_E((b) + 1), SOL__CRC_E((b) + 2), SOL__CRC_E((b) + 3)
+#define SOL__CRC_R16(b)                                                                            \
+    SOL__CRC_R4(b), SOL__CRC_R4((b) + 4), SOL__CRC_R4((b) + 8), SOL__CRC_R4((b) + 12)
+#define SOL__CRC_R64(b)                                                                            \
+    SOL__CRC_R16(b), SOL__CRC_R16((b) + 16), SOL__CRC_R16((b) + 32), SOL__CRC_R16((b) + 48)
+
 SOL_PRIVATE uint32_t sol__crc32(const uint8_t *data, size_t len, uint32_t init) {
-    static const uint32_t k_crc16[16] = {0x00000000u, 0x1DB71064u, 0x3B6E20C8u, 0x26D930ACu,
-                                         0x76DC4190u, 0x6B6B51F4u, 0x4DB26158u, 0x5005713Cu,
-                                         0xEDB88320u, 0xF00F9344u, 0xD6D6A3E8u, 0xCB61B38Cu,
-                                         0x9B64C2B0u, 0x86D3D2D4u, 0xA00AE278u, 0xBDBDF21Cu};
+    static const uint32_t k_crc256[256] = {SOL__CRC_R64(0), SOL__CRC_R64(64), SOL__CRC_R64(128),
+                                           SOL__CRC_R64(192)};
     uint32_t crc = ~init;
     size_t i;
 
     for (i = 0u; i < len; ++i) {
-        crc ^= (uint32_t)data[i];
-        crc = (crc >> 4) ^ k_crc16[crc & 0x0Fu];
-        crc = (crc >> 4) ^ k_crc16[crc & 0x0Fu];
+        crc = (crc >> 8) ^ k_crc256[(crc ^ (uint32_t)data[i]) & 0xFFu];
     }
     return ~crc;
 }
+
+#undef SOL__CRC_R64
+#undef SOL__CRC_R16
+#undef SOL__CRC_R4
+#undef SOL__CRC_E
+#undef SOL__CRC_B7
+#undef SOL__CRC_B6
+#undef SOL__CRC_B5
+#undef SOL__CRC_B4
+#undef SOL__CRC_B3
+#undef SOL__CRC_B2
+#undef SOL__CRC_B1
+#undef SOL__CRC_B0
 
 SOL_PRIVATE uint32_t sol__png_be32(const uint8_t *p) {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
@@ -849,12 +875,222 @@ SOL_PRIVATE void sol__png_write_chunk(uint8_t *dst, size_t *pos, const char tag[
     *pos += 12u + len;
 }
 
+#define SOL__PNG_HASH_SZ 1024u
+
+typedef struct sol__bw {
+    uint8_t *out;
+    size_t cap;
+    size_t pos;
+    uint32_t bit_buf;
+    int bit_cnt;
+    bool overflow;
+} sol__bw_t;
+
+SOL_PRIVATE void sol__bw_byte(sol__bw_t *bw, uint8_t b) {
+    if (bw->out != NULL) {
+        if (bw->pos < bw->cap) {
+            bw->out[bw->pos] = b;
+        } else {
+            bw->overflow = true;
+        }
+    }
+    bw->pos++;
+}
+
+SOL_PRIVATE void sol__bw_put(sol__bw_t *bw, uint32_t bits, int nbits) {
+    bw->bit_buf |= (bits << bw->bit_cnt);
+    bw->bit_cnt += nbits;
+    while (bw->bit_cnt >= 8) {
+        sol__bw_byte(bw, (uint8_t)(bw->bit_buf & 0xFFu));
+        bw->bit_buf >>= 8;
+        bw->bit_cnt -= 8;
+    }
+}
+
+SOL_PRIVATE void sol__bw_flush(sol__bw_t *bw) {
+    if (bw->bit_cnt > 0) {
+        sol__bw_byte(bw, (uint8_t)(bw->bit_buf & 0xFFu));
+        bw->bit_buf = 0u;
+        bw->bit_cnt = 0;
+    }
+}
+
+SOL_PRIVATE uint32_t sol__bitrev(uint32_t val, int nbits) {
+    uint32_t out = 0u;
+    int i;
+    for (i = 0; i < nbits; ++i) {
+        out = (out << 1) | (val & 1u);
+        val >>= 1;
+    }
+    return out;
+}
+
+SOL_PRIVATE void sol__bw_emit_lit(sol__bw_t *bw, uint32_t sym) {
+    if (sym <= 143u) {
+        sol__bw_put(bw, sol__bitrev(0x30u + sym, 8), 8);
+    } else if (sym <= 255u) {
+        sol__bw_put(bw, sol__bitrev(0x190u + (sym - 144u), 9), 9);
+    } else if (sym <= 279u) {
+        sol__bw_put(bw, sol__bitrev(sym - 256u, 7), 7);
+    } else {
+        sol__bw_put(bw, sol__bitrev(0xC0u + (sym - 280u), 8), 8);
+    }
+}
+
+SOL_PRIVATE void sol__bw_emit_match(sol__bw_t *bw, size_t len, size_t dist) {
+    static const uint16_t k_len_base[29] = {3,  4,  5,  6,   7,   8,   9,   10,  11, 13,
+                                            15, 17, 19, 23,  27,  31,  35,  43,  51, 59,
+                                            67, 83, 99, 115, 131, 163, 195, 227, 258};
+    static const uint8_t k_len_ext[29] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2,
+                                          2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
+    static const uint16_t k_dist_base[30] = {
+        1,   2,   3,   4,   5,   7,    9,    13,   17,   25,   33,   49,   65,    97,    129,
+        193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577};
+    static const uint8_t k_dist_ext[30] = {0, 0, 0, 0, 1, 1, 2, 2,  3,  3,  4,  4,  5,  5,  6,
+                                           6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
+    int idx;
+
+    for (idx = 28; idx >= 0; --idx) {
+        if (len >= (size_t)k_len_base[idx]) {
+            sol__bw_emit_lit(bw, (uint32_t)(257 + idx));
+            if (k_len_ext[idx] > 0u) {
+                sol__bw_put(bw, (uint32_t)(len - (size_t)k_len_base[idx]), (int)k_len_ext[idx]);
+            }
+            break;
+        }
+    }
+    for (idx = 29; idx >= 0; --idx) {
+        if (dist >= (size_t)k_dist_base[idx]) {
+            sol__bw_put(bw, sol__bitrev((uint32_t)idx, 5), 5);
+            if (k_dist_ext[idx] > 0u) {
+                sol__bw_put(bw, (uint32_t)(dist - (size_t)k_dist_base[idx]), (int)k_dist_ext[idx]);
+            }
+            break;
+        }
+    }
+}
+
+SOL_PRIVATE uint8_t sol__png_px_ch(const sol_surface_t *surf, int32_t y, int32_t x, int32_t ch) {
+    uint32_t c = surf->pixels[(size_t)y * (size_t)surf->stride + (size_t)x];
+    return (ch == 0)   ? SOL_COLOR_R(c)
+           : (ch == 1) ? SOL_COLOR_G(c)
+           : (ch == 2) ? SOL_COLOR_B(c)
+                       : SOL_COLOR_A(c);
+}
+
+SOL_PRIVATE uint8_t sol__png_sub_byte(const sol_surface_t *surf, size_t scan_len, size_t pos) {
+    int32_t y = (int32_t)(pos / scan_len);
+    size_t xb = pos % scan_len;
+    if (xb == 0u) {
+        return 1u; /* Filter type 1: Sub */
+    }
+    {
+        int32_t px_i = (int32_t)((xb - 1u) >> 2);
+        int32_t ch_i = (int32_t)((xb - 1u) & 3u);
+        uint8_t cur = sol__png_px_ch(surf, y, px_i, ch_i);
+        uint8_t left = (px_i > 0) ? sol__png_px_ch(surf, y, px_i - 1, ch_i) : 0u;
+        return (uint8_t)(cur - left);
+    }
+}
+
+SOL_PRIVATE bool sol__png_deflate_fixed(const sol_surface_t *surf, size_t row_bytes,
+                                        size_t raw_size, uint8_t *out, size_t out_cap,
+                                        size_t *out_bytes, uint32_t *out_adler) {
+    uint32_t htab[SOL__PNG_HASH_SZ];
+    sol__bw_t bw;
+    size_t scan_len = row_bytes + 1u;
+    size_t pos = 0u;
+    uint32_t s1 = 1u;
+    uint32_t s2 = 0u;
+
+    SOL_MEMSET(htab, 0, sizeof(htab));
+    SOL_MEMSET(&bw, 0, sizeof(bw));
+    bw.out = out;
+    bw.cap = out_cap;
+
+    /* BFINAL=1, BTYPE=01 (fixed Huffman) */
+    sol__bw_put(&bw, 1u, 1);
+    sol__bw_put(&bw, 1u, 2);
+
+    while (pos < raw_size) {
+        uint8_t b0 = sol__png_sub_byte(surf, scan_len, pos);
+        size_t best_len = 0u;
+        size_t best_dist = 0u;
+
+        if (pos + 3u <= raw_size) {
+            uint8_t b1 = sol__png_sub_byte(surf, scan_len, pos + 1u);
+            uint8_t b2 = sol__png_sub_byte(surf, scan_len, pos + 2u);
+            uint32_t h = (((uint32_t)b0 * 251u) ^ ((uint32_t)b1 * 131u) ^ ((uint32_t)b2 * 31u)) &
+                         (SOL__PNG_HASH_SZ - 1u);
+            uint32_t cand = htab[h];
+            if (pos < (size_t)UINT32_MAX - 1u) {
+                htab[h] = (uint32_t)(pos + 1u);
+            }
+
+            if (cand != 0u) {
+                size_t cpos = (size_t)(cand - 1u);
+                size_t dist = pos - cpos;
+                if (dist >= 1u && dist <= 32768u) {
+                    size_t max_len = raw_size - pos;
+                    size_t mlen = 0u;
+                    if (max_len > 258u) {
+                        max_len = 258u;
+                    }
+                    while (mlen < max_len && sol__png_sub_byte(surf, scan_len, cpos + mlen) ==
+                                                 sol__png_sub_byte(surf, scan_len, pos + mlen)) {
+                        mlen++;
+                    }
+                    if (mlen >= 3u) {
+                        best_len = mlen;
+                        best_dist = dist;
+                    }
+                }
+            }
+        }
+
+        if (best_len >= 3u) {
+            size_t k;
+            sol__bw_emit_match(&bw, best_len, best_dist);
+            if (out_adler != NULL) {
+                for (k = 0u; k < best_len; ++k) {
+                    uint8_t v = sol__png_sub_byte(surf, scan_len, pos + k);
+                    s1 = (s1 + v) % 65521u;
+                    s2 = (s2 + s1) % 65521u;
+                }
+            }
+            pos += best_len;
+        } else {
+            sol__bw_emit_lit(&bw, b0);
+            if (out_adler != NULL) {
+                s1 = (s1 + b0) % 65521u;
+                s2 = (s2 + s1) % 65521u;
+            }
+            pos++;
+        }
+    }
+
+    sol__bw_emit_lit(&bw, 256u);
+    sol__bw_flush(&bw);
+
+    if (out_bytes != NULL) {
+        *out_bytes = bw.pos;
+    }
+    if (out_adler != NULL) {
+        *out_adler = (s2 << 16) | s1;
+    }
+    return !bw.overflow;
+}
+
 sol_status_t sol_image_encode_png(const sol_surface_t *surf, uint8_t *out_buf, size_t capacity,
                                   size_t *out_written) {
     size_t row_bytes;
     size_t raw_size;
     size_t n_blocks;
+    size_t stored_payload_len;
+    size_t deflate_bytes = 0u;
+    size_t fixed_payload_len;
     size_t idat_payload_len;
+    bool use_fixed;
     size_t total;
     size_t pos = 0u;
 
@@ -870,7 +1106,13 @@ sol_status_t sol_image_encode_png(const sol_surface_t *surf, uint8_t *out_buf, s
     if (n_blocks == 0u) {
         n_blocks = 1u;
     }
-    idat_payload_len = 2u + n_blocks * 5u + raw_size + 4u;
+    stored_payload_len = 2u + n_blocks * 5u + raw_size + 4u;
+
+    sol__png_deflate_fixed(surf, row_bytes, raw_size, NULL, 0u, &deflate_bytes, NULL);
+    fixed_payload_len = 2u + deflate_bytes + 4u;
+    use_fixed = (fixed_payload_len < stored_payload_len);
+    idat_payload_len = use_fixed ? fixed_payload_len : stored_payload_len;
+
     /* 8 sig + 25 IHDR + (12 + idat_payload_len) IDAT + 12 IEND */
     total = 8u + 25u + 12u + idat_payload_len + 12u;
 
@@ -903,7 +1145,7 @@ sol_status_t sol_image_encode_png(const sol_surface_t *surf, uint8_t *out_buf, s
         sol__png_write_chunk(out_buf, &pos, "IHDR", ihdr, 13u);
     }
 
-    /* IDAT: write header + stored DEFLATE stream directly in-place */
+    /* IDAT: write header + zlib stream directly in-place */
     {
         size_t idat_start = pos;
         size_t stream_pos;
@@ -915,11 +1157,22 @@ sol_status_t sol_image_encode_png(const sol_surface_t *surf, uint8_t *out_buf, s
         out_buf[pos + 7u] = 'T';
         stream_pos = pos + 8u;
 
-        /* zlib header */
+        /* zlib header (CM=8, CINFO=7, FCHECK valid) */
         out_buf[stream_pos++] = 0x78u;
         out_buf[stream_pos++] = 0x01u;
 
-        {
+        if (use_fixed) {
+            size_t written_deflate = 0u;
+            uint32_t adler = 0u;
+            if (!sol__png_deflate_fixed(surf, row_bytes, raw_size, out_buf + stream_pos,
+                                        deflate_bytes, &written_deflate, &adler) ||
+                written_deflate != deflate_bytes) {
+                return SOL_ERR_OUT_OF_BOUNDS;
+            }
+            stream_pos += written_deflate;
+            sol__png_wbe32(out_buf + stream_pos, adler);
+            stream_pos += 4u;
+        } else {
             uint32_t s1 = 1u;
             uint32_t s2 = 0u;
             size_t raw_emitted = 0u;

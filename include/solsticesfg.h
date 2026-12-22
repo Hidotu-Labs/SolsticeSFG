@@ -539,37 +539,52 @@ SOL_API sol_status_t sol_surface_rotate_90(sol_surface_t *dst, const sol_surface
  * Phase 4.2: Zero-Dependency Image Decoders & Encoders
  * ============================================================================ */
 
-typedef enum sol_image_format {
-    SOL_IMG_UNKNOWN = 0,
-    SOL_IMG_PPM,
-    SOL_IMG_BMP,
-    SOL_IMG_TGA,
-    SOL_IMG_QOI,
-    SOL_IMG_PNG
-} sol_image_format_t;
+ typedef enum sol_image_format {
+     SOL_IMG_UNKNOWN = 0,
+     SOL_IMG_PPM,
+     SOL_IMG_BMP,
+     SOL_IMG_TGA,
+     SOL_IMG_QOI,
+     SOL_IMG_PNG,
+     SOL_IMG_ICO,
+     SOL_IMG_GIF
+ } sol_image_format_t;
 
-typedef struct sol_image {
-    sol_surface_t surface;
-    uint32_t *pixels;
-    bool owns_memory;
-} sol_image_t;
+ typedef struct sol_image_info {
+     sol_image_format_t format;
+     int32_t width;
+     int32_t height;
+     int32_t bits_per_pixel;
+     bool has_alpha;
+     uint32_t frame_count;
+ } sol_image_info_t;
 
-SOL_API void sol_image_destroy(sol_image_t *img);
-SOL_API sol_image_format_t sol_image_detect(const uint8_t *data, size_t size);
+ typedef struct sol_image {
+     sol_surface_t surface;
+     uint32_t *pixels;
+     bool owns_memory;
+ } sol_image_t;
 
-/* In-Memory Decoders (pass arena != NULL for freestanding/zero-heap, or NULL for SOL_MALLOC) */
-SOL_API sol_status_t sol_image_load_mem(sol_image_t *img, const uint8_t *data, size_t size,
-                                        sol_arena_t *arena);
-SOL_API sol_status_t sol_image_load_ppm_mem(sol_image_t *img, const uint8_t *data, size_t size,
-                                            sol_arena_t *arena);
-SOL_API sol_status_t sol_image_load_bmp_mem(sol_image_t *img, const uint8_t *data, size_t size,
-                                            sol_arena_t *arena);
-SOL_API sol_status_t sol_image_load_tga_mem(sol_image_t *img, const uint8_t *data, size_t size,
-                                            sol_arena_t *arena);
-SOL_API sol_status_t sol_image_load_qoi_mem(sol_image_t *img, const uint8_t *data, size_t size,
-                                            sol_arena_t *arena);
-SOL_API sol_status_t sol_image_load_png_mem(sol_image_t *img, const uint8_t *data, size_t size,
-                                            sol_arena_t *arena);
+ SOL_API void sol_image_destroy(sol_image_t *img);
+ SOL_API sol_image_format_t sol_image_detect(const uint8_t *data, size_t size);
+ SOL_API sol_status_t sol_image_probe_mem(sol_image_info_t *out_info, const uint8_t *data,
+                                          size_t size);
+
+ /* In-Memory Decoders (pass arena != NULL for freestanding/zero-heap, or NULL for SOL_MALLOC) */
+ SOL_API sol_status_t sol_image_load_mem(sol_image_t *img, const uint8_t *data, size_t size,
+                                         sol_arena_t *arena);
+ SOL_API sol_status_t sol_image_load_ppm_mem(sol_image_t *img, const uint8_t *data, size_t size,
+                                             sol_arena_t *arena);
+ SOL_API sol_status_t sol_image_load_bmp_mem(sol_image_t *img, const uint8_t *data, size_t size,
+                                             sol_arena_t *arena);
+ SOL_API sol_status_t sol_image_load_tga_mem(sol_image_t *img, const uint8_t *data, size_t size,
+                                             sol_arena_t *arena);
+ SOL_API sol_status_t sol_image_load_qoi_mem(sol_image_t *img, const uint8_t *data, size_t size,
+                                             sol_arena_t *arena);
+ SOL_API sol_status_t sol_image_load_png_mem(sol_image_t *img, const uint8_t *data, size_t size,
+                                             sol_arena_t *arena);
+ SOL_API sol_status_t sol_image_load_ico_mem(sol_image_t *img, const uint8_t *data, size_t size,
+                                             int32_t preferred_size, sol_arena_t *arena);
 
 /* In-Memory Encoders (pass out_buf == NULL to query required buffer size) */
 SOL_API sol_status_t sol_image_encode_ppm(const sol_surface_t *surf, uint8_t *out_buf,
@@ -582,11 +597,38 @@ SOL_API sol_status_t sol_image_encode_qoi(const sol_surface_t *surf, uint8_t *ou
                                           size_t capacity, size_t *out_written);
 SOL_API sol_status_t sol_image_encode_png(const sol_surface_t *surf, uint8_t *out_buf,
                                           size_t capacity, size_t *out_written);
+/* Animated GIF (sol_gif.c) */
+typedef struct sol_gif_frame {
+    uint32_t *pixels;  /* Full canvas width x height ARGB8888 */
+    uint32_t delay_ms; /* Frame delay in milliseconds */
+} sol_gif_frame_t;
+
+typedef struct sol_gif_anim {
+    int32_t width;
+    int32_t height;
+    uint32_t loop_count; /* 0 = infinite */
+    sol_gif_frame_t *frames;
+    size_t frame_count;
+    bool owns_memory;
+} sol_gif_anim_t;
+
+SOL_API void sol_gif_destroy(sol_gif_anim_t *anim);
+SOL_API sol_status_t sol_image_load_gif_mem(sol_image_t *img, const uint8_t *data, size_t size,
+                                            sol_arena_t *arena);
+SOL_API sol_status_t sol_gif_load_mem(sol_gif_anim_t *anim, const uint8_t *data, size_t size,
+                                      sol_arena_t *arena);
+SOL_API sol_status_t sol_gif_encode_mem(const sol_gif_frame_t *frames, size_t frame_count,
+                                        int32_t width, int32_t height, uint32_t loop_count,
+                                        uint8_t *out_buf, size_t capacity, size_t *out_written);
+SOL_API sol_status_t sol_image_encode_gif(const sol_surface_t *surf, uint8_t *out_buf,
+                                          size_t capacity, size_t *out_written);
+
 
 #if !defined(SOL_FREESTANDING) && !defined(SOL_NO_STDIO)
 SOL_API sol_status_t sol_image_load_file(sol_image_t *img, const char *path, sol_arena_t *arena);
 SOL_API sol_status_t sol_image_save_file(const sol_surface_t *surf, const char *path,
                                          sol_image_format_t fmt);
+SOL_API sol_status_t sol_image_probe_file(sol_image_info_t *out_info, const char *path);
 #endif
 
 /* ============================================================================
