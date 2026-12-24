@@ -282,12 +282,91 @@ static void test_gif_anim_roundtrip(void) {
     TEST_ASSERT(sol__memcmp(single.pixels, f0_px, sizeof(f0_px)) == 0);
 }
 
+static void test_jpeg_roundtrip_and_exif(void) {
+    static uint8_t arena_mem[131072];
+    sol_arena_t arena;
+    uint32_t src_px[16 * 8];
+    sol_surface_t src;
+    uint8_t enc[8192];
+    uint8_t exif_jpg[8192];
+    size_t queried = 0u;
+    size_t written = 0u;
+    sol_image_info_t info;
+    sol_image_t img;
+    int32_t y;
+    int32_t x;
+
+    TEST_ASSERT(sol_arena_init(&arena, arena_mem, sizeof(arena_mem)) == SOL_OK);
+    TEST_ASSERT(sol_surface_init(&src, src_px, 16, 8, 16) == SOL_OK);
+    sol_clear(&src, SOL_RGB(30, 60, 180));
+    sol_fill_rect(&src, SOL_RECT(0, 0, 8, 8), SOL_RGB(230, 40, 40));
+
+    TEST_ASSERT(sol_image_encode_jpeg(&src, 92, NULL, 0u, &queried) == SOL_OK);
+    TEST_ASSERT(queried > 0u && queried <= sizeof(enc));
+    TEST_ASSERT(sol_image_encode_jpeg(&src, 92, enc, sizeof(enc), &written) == SOL_OK);
+    TEST_ASSERT(written == queried);
+
+    TEST_ASSERT(sol_image_detect(enc, written) == SOL_IMG_JPEG);
+    TEST_ASSERT(sol_image_probe_mem(&info, enc, written) == SOL_OK);
+    TEST_ASSERT(info.format == SOL_IMG_JPEG && info.width == 16 && info.height == 8 &&
+                info.bits_per_pixel == 24 && !info.has_alpha && info.frame_count == 1u);
+
+    TEST_ASSERT(sol_image_load_mem(&img, enc, written, &arena) == SOL_OK);
+    TEST_ASSERT(img.surface.width == 16 && img.surface.height == 8);
+    for (y = 0; y < 8; ++y) {
+        for (x = 0; x < 16; ++x) {
+            sol_color_t a = sol_get_pixel(&src, x, y);
+            sol_color_t b = sol_get_pixel(&img.surface, x, y);
+            int dr = (int)SOL_COLOR_R(a) - (int)SOL_COLOR_R(b);
+            int dg = (int)SOL_COLOR_G(a) - (int)SOL_COLOR_G(b);
+            int db = (int)SOL_COLOR_B(a) - (int)SOL_COLOR_B(b);
+            if (dr < 0) {
+                dr = -dr;
+            }
+            if (dg < 0) {
+                dg = -dg;
+            }
+            if (db < 0) {
+                db = -db;
+            }
+            TEST_ASSERT(dr <= 48 && dg <= 48 && db <= 48);
+        }
+    }
+
+    /* Inject APP1 EXIF Orientation = 6 (90 deg CW) -> 16x8 becomes 8x16 */
+    {
+        static const uint8_t k_exif_app1[34] = {
+            0xFFu, 0xE1u, 0x00u, 0x20u, 'E',   'x',   'i',   'f',   0x00u, 0x00u, 'I',   'I',
+            0x2Au, 0x00u, 0x08u, 0x00u, 0x00u, 0x00u, 0x01u, 0x00u, 0x12u, 0x01u, 0x03u, 0x00u,
+            0x01u, 0x00u, 0x00u, 0x00u, 0x06u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u};
+        size_t total = sizeof(k_exif_app1) + written;
+        TEST_ASSERT(total <= sizeof(exif_jpg));
+        exif_jpg[0] = 0xFFu;
+        exif_jpg[1] = 0xD8u;
+        SOL_MEMCPY(exif_jpg + 2u, k_exif_app1, sizeof(k_exif_app1));
+        SOL_MEMCPY(exif_jpg + 2u + sizeof(k_exif_app1), enc + 2u, written - 2u);
+
+        sol_arena_reset(&arena);
+        TEST_ASSERT(sol_image_load_jpeg_mem(&img, exif_jpg, total, &arena) == SOL_OK);
+        TEST_ASSERT(img.surface.width == 8 && img.surface.height == 16);
+        /* Top-left red block (0..7, 0..7) rotates 90 CW to top-right (0..7, 0..7) */
+        TEST_ASSERT(SOL_COLOR_R(sol_get_pixel(&img.surface, 4, 4)) > 180u);
+        TEST_ASSERT(SOL_COLOR_B(sol_get_pixel(&img.surface, 4, 12)) > 130u);
+    }
+
+    /* Truncated JPEG fails cleanly and rewinds arena */
+    sol_arena_reset(&arena);
+    TEST_ASSERT(sol_image_load_jpeg_mem(&img, enc, 12u, &arena) == SOL_ERR_INVALID_ARG);
+    TEST_ASSERT(sol_arena_remaining(&arena) == sizeof(arena_mem));
+}
+
 int main(void) {
     test_ppm_bmp_tga_qoi_roundtrip();
     test_png_and_pnm_variants();
     test_malformed_inputs();
     test_probe_and_ico();
     test_gif_anim_roundtrip();
+    test_jpeg_roundtrip_and_exif();
 
     TEST_REPORT("test_image");
     return 0;

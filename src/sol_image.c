@@ -120,6 +120,9 @@ sol_image_format_t sol_image_detect(const uint8_t *data, size_t size) {
         (SOL_MEMCMP(data, "GIF87a", 6u) == 0 || SOL_MEMCMP(data, "GIF89a", 6u) == 0)) {
         return SOL_IMG_GIF;
     }
+    if (size >= 3u && data[0] == 0xFFu && data[1] == 0xD8u && data[2] == 0xFFu) {
+        return SOL_IMG_JPEG;
+    }
     if (size >= 14u && data[0] == 'q' && data[1] == 'o' && data[2] == 'i' && data[3] == 'f') {
         return SOL_IMG_QOI;
     }
@@ -1343,6 +1346,8 @@ sol_status_t sol_image_probe_mem(sol_image_info_t *out_info, const uint8_t *data
 
     case SOL_IMG_GIF:
         return sol__gif_probe(out_info, data, size);
+    case SOL_IMG_JPEG:
+        return sol__jpeg_probe(out_info, data, size);
 
     case SOL_IMG_QOI:
         if (size < 14u) {
@@ -1443,6 +1448,8 @@ sol_status_t sol_image_load_mem(sol_image_t *img, const uint8_t *data, size_t si
         return sol_image_load_tga_mem(img, data, size, arena);
     case SOL_IMG_ICO:
         return sol_image_load_ico_mem(img, data, size, 0, arena);
+    case SOL_IMG_JPEG:
+        return sol_image_load_jpeg_mem(img, data, size, arena);
     default:
         return sol_image_load_tga_mem(img, data, size, arena);
     }
@@ -1566,6 +1573,9 @@ sol_status_t sol_image_save_file(const sol_surface_t *surf, const char *path,
     case SOL_IMG_GIF:
         st = sol_image_encode_gif(surf, NULL, 0u, &needed);
         break;
+    case SOL_IMG_JPEG:
+        st = sol_image_encode_jpeg(surf, 85, NULL, 0u, &needed);
+        break;
     default:
         return SOL_ERR_INVALID_ARG;
     }
@@ -1596,6 +1606,9 @@ sol_status_t sol_image_save_file(const sol_surface_t *surf, const char *path,
         break;
     case SOL_IMG_GIF:
         st = sol_image_encode_gif(surf, buf, needed, &written);
+        break;
+    case SOL_IMG_JPEG:
+        st = sol_image_encode_jpeg(surf, 85, buf, needed, &written);
         break;
     default:
         st = SOL_ERR_INVALID_ARG;

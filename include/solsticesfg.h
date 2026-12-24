@@ -547,7 +547,8 @@ SOL_API sol_status_t sol_surface_rotate_90(sol_surface_t *dst, const sol_surface
      SOL_IMG_QOI,
      SOL_IMG_PNG,
      SOL_IMG_ICO,
-     SOL_IMG_GIF
+     SOL_IMG_GIF,
+     SOL_IMG_JPEG
  } sol_image_format_t;
 
  typedef struct sol_image_info {
@@ -623,6 +624,12 @@ SOL_API sol_status_t sol_gif_encode_mem(const sol_gif_frame_t *frames, size_t fr
 SOL_API sol_status_t sol_image_encode_gif(const sol_surface_t *surf, uint8_t *out_buf,
                                           size_t capacity, size_t *out_written);
 
+
+/* Baseline JPEG (sol_jpeg.c) */
+SOL_API sol_status_t sol_image_load_jpeg_mem(sol_image_t *img, const uint8_t *data, size_t size,
+                                             sol_arena_t *arena);
+SOL_API sol_status_t sol_image_encode_jpeg(const sol_surface_t *surf, int32_t quality,
+                                           uint8_t *out_buf, size_t capacity, size_t *out_written);
 
 #if !defined(SOL_FREESTANDING) && !defined(SOL_NO_STDIO)
 SOL_API sol_status_t sol_image_load_file(sol_image_t *img, const char *path, sol_arena_t *arena);
