@@ -1,7 +1,7 @@
 /*
- * SolsticeSFG - Baseline JPEG Decoder & Encoder (Phase 10.4)
+ * SolsticeSFG - Baseline & Progressive JPEG Decoder + Baseline Encoder (Phase 10.4)
  * Pure C99 integer/fixed-point DCT/IDCT (zero float, zero libm, zero deps).
- * Supports SOF0 baseline, grayscale & YCbCr (4:4:4 / 4:2:2 / 4:2:0 / 4:1:1),
+ * Supports SOF0/SOF1/SOF2 (progressive), grayscale & YCbCr (4:4:4/4:2:2/4:2:0/4:1:1),
  * DRI/RSTn restart markers, 8/16-bit DQT, EXIF Orientation (1..8), and
  * baseline 4:4:4 encoding with exact size query.
  * SPDX-License-Identifier: Zlib OR MIT
@@ -81,7 +81,6 @@ SOL_PRIVATE void sol__jpg_idct8x8(const int32_t coef[64], uint8_t out[64]) {
     int c;
     int k;
 
-    /* Pass 1: 1D IDCT along rows */
     for (r = 0; r < 8; ++r) {
         for (c = 0; c < 8; ++c) {
             int64_t sum = 0;
@@ -92,7 +91,6 @@ SOL_PRIVATE void sol__jpg_idct8x8(const int32_t coef[64], uint8_t out[64]) {
         }
     }
 
-    /* Pass 2: 1D IDCT along columns */
     for (c = 0; c < 8; ++c) {
         for (r = 0; r < 8; ++r) {
             int64_t sum = 0;
@@ -112,7 +110,6 @@ SOL_PRIVATE void sol__jpg_fdct8x8(const int32_t in_s[64], int32_t out_coef[64]) 
     int c;
     int k;
 
-    /* Pass 1: 1D FDCT along rows */
     for (r = 0; r < 8; ++r) {
         for (c = 0; c < 8; ++c) {
             int64_t sum = 0;
@@ -123,7 +120,6 @@ SOL_PRIVATE void sol__jpg_fdct8x8(const int32_t in_s[64], int32_t out_coef[64]) 
         }
     }
 
-    /* Pass 2: 1D FDCT along columns */
     for (c = 0; c < 8; ++c) {
         for (r = 0; r < 8; ++r) {
             int64_t sum = 0;
@@ -220,7 +216,7 @@ sol_status_t sol__jpeg_probe(sol_image_info_t *out_info, const uint8_t *data, si
         if (seg_len < 2u || (size_t)seg_len > size - pos) {
             break;
         }
-        if (marker == 0xC0u && seg_len >= 8u) {
+        if ((marker == 0xC0u || marker == 0xC1u || marker == 0xC2u) && seg_len >= 8u) {
             int32_t h = (int32_t)sol__jpg_be16(data + pos + 3u);
             int32_t w = (int32_t)sol__jpg_be16(data + pos + 5u);
             uint8_t nf = data[pos + 7u];
@@ -243,7 +239,7 @@ sol_status_t sol__jpeg_probe(sol_image_info_t *out_info, const uint8_t *data, si
 }
 
 /* ============================================================================
- * Baseline JPEG Decoder (Huffman + Byte-Stuffing + IDCT + EXIF Orient)
+ * Baseline & Progressive JPEG Decoder
  * ============================================================================ */
 
 typedef struct sol__jpg_huff {
@@ -288,6 +284,7 @@ SOL_PRIVATE bool sol__jpg_bs_refill(sol__jpg_bs_t *bs) {
             }
             if (bs->pos >= bs->size) {
                 bs->hit_marker = true;
+                bs->marker = 0xD9u;
                 return false;
             }
             nxt = bs->data[bs->pos++];
@@ -317,6 +314,63 @@ SOL_PRIVATE bool sol__jpg_bs_bits(sol__jpg_bs_t *bs, int n, uint32_t *out) {
     bs->bit_cnt -= n;
     *out = (bs->bit_buf >> bs->bit_cnt) & ((1u << n) - 1u);
     return true;
+}
+
+SOL_PRIVATE void sol__jpg_bs_consume_rst(sol__jpg_bs_t *bs) {
+    bs->bit_buf = 0u;
+    bs->bit_cnt = 0;
+    if (bs->hit_marker) {
+        if (bs->marker >= 0xD0u && bs->marker <= 0xD7u) {
+            bs->hit_marker = false;
+            bs->marker = 0u;
+        }
+        return;
+    }
+    while (bs->pos + 1u < bs->size) {
+        if (bs->data[bs->pos] == 0xFFu) {
+            uint8_t m = bs->data[bs->pos + 1u];
+            if (m == 0xFFu) {
+                bs->pos++;
+                continue;
+            }
+            if (m >= 0xD0u && m <= 0xD7u) {
+                bs->pos += 2u;
+            }
+            break;
+        }
+        bs->pos++;
+    }
+}
+
+SOL_PRIVATE uint8_t sol__jpg_bs_next_marker(const sol__jpg_bs_t *bs, size_t *out_pos) {
+    if (bs->hit_marker && !(bs->marker >= 0xD0u && bs->marker <= 0xD7u)) {
+        *out_pos = bs->pos;
+        return bs->marker;
+    }
+    {
+        size_t p = bs->pos;
+        while (p + 1u < bs->size) {
+            if (bs->data[p] == 0xFFu) {
+                uint8_t m;
+                while (p + 1u < bs->size && bs->data[p + 1u] == 0xFFu) {
+                    p++;
+                }
+                if (p + 1u >= bs->size) {
+                    break;
+                }
+                m = bs->data[p + 1u];
+                if (m == 0x00u || (m >= 0xD0u && m <= 0xD7u)) {
+                    p += 2u;
+                    continue;
+                }
+                *out_pos = p + 2u;
+                return m;
+            }
+            p++;
+        }
+    }
+    *out_pos = bs->size;
+    return 0xD9u;
 }
 
 SOL_PRIVATE int32_t sol__jpg_receive_extend(sol__jpg_bs_t *bs, int s) {
@@ -431,6 +485,201 @@ SOL_PRIVATE bool sol__jpg_decode_block(sol__jpg_bs_t *bs, sol__jpg_comp_t *comp,
     return true;
 }
 
+SOL_PRIVATE bool sol__jpg_prog_dc_block(sol__jpg_bs_t *bs, sol__jpg_comp_t *comp,
+                                        const sol__jpg_huff_t *dc_h, int16_t blk[64], int ah,
+                                        int al) {
+    if (ah == 0) {
+        uint8_t s = 0u;
+        int32_t diff;
+        if (!sol__jpg_huff_dec(bs, dc_h, &s) || s > 11u) {
+            return false;
+        }
+        diff = sol__jpg_receive_extend(bs, (int)s);
+        comp->dc_pred += diff;
+        blk[0] = (int16_t)(comp->dc_pred << al);
+    } else {
+        uint32_t bit = 0u;
+        if (!sol__jpg_bs_bits(bs, 1, &bit)) {
+            return false;
+        }
+        if (bit != 0u) {
+            blk[0] = (int16_t)(blk[0] + (1 << al));
+        }
+    }
+    return true;
+}
+
+SOL_PRIVATE bool sol__jpg_prog_ac_block(sol__jpg_bs_t *bs, const sol__jpg_huff_t *ac_h,
+                                        int16_t blk[64], int ss, int se, int ah, int al,
+                                        uint32_t *eobrun) {
+    int32_t bit = 1 << al;
+    int k = ss;
+
+    if (ah == 0) {
+        if (*eobrun > 0u) {
+            (*eobrun)--;
+            return true;
+        }
+        while (k <= se) {
+            uint8_t rs = 0u;
+            int r;
+            int s;
+            if (!sol__jpg_huff_dec(bs, ac_h, &rs)) {
+                return false;
+            }
+            r = (int)(rs >> 4);
+            s = (int)(rs & 0x0Fu);
+            if (s == 0) {
+                if (r == 15) {
+                    k += 16;
+                } else {
+                    uint32_t extra = 0u;
+                    *eobrun = (1u << r);
+                    if (r > 0) {
+                        if (!sol__jpg_bs_bits(bs, r, &extra)) {
+                            return false;
+                        }
+                        *eobrun += extra;
+                    }
+                    (*eobrun)--;
+                    break;
+                }
+            } else {
+                int32_t val;
+                k += r;
+                if (k > se) {
+                    break;
+                }
+                val = sol__jpg_receive_extend(bs, s);
+                blk[k] = (int16_t)(val << al);
+                k++;
+            }
+        }
+        return true;
+    }
+
+    /* Successive approximation AC refinement (Annex G.1.2.3) */
+    if (*eobrun == 0u) {
+        while (k <= se) {
+            uint8_t rs = 0u;
+            int r;
+            int s;
+            int32_t new_val = 0;
+            if (!sol__jpg_huff_dec(bs, ac_h, &rs)) {
+                return false;
+            }
+            r = (int)(rs >> 4);
+            s = (int)(rs & 0x0Fu);
+            if (s == 0) {
+                if (r < 15) {
+                    uint32_t extra = 0u;
+                    *eobrun = (1u << r);
+                    if (r > 0) {
+                        if (!sol__jpg_bs_bits(bs, r, &extra)) {
+                            return false;
+                        }
+                        *eobrun += extra;
+                    }
+                    break;
+                }
+            } else {
+                uint32_t sign_bit = 0u;
+                if (s != 1 || !sol__jpg_bs_bits(bs, 1, &sign_bit)) {
+                    return false;
+                }
+                new_val = (sign_bit != 0u) ? bit : -bit;
+            }
+
+            while (k <= se) {
+                if (blk[k] != 0) {
+                    uint32_t ref_bit = 0u;
+                    int32_t mag;
+                    if (!sol__jpg_bs_bits(bs, 1, &ref_bit)) {
+                        return false;
+                    }
+                    mag = (blk[k] < 0) ? -(int32_t)blk[k] : (int32_t)blk[k];
+                    if (ref_bit != 0u && (mag & bit) == 0) {
+                        blk[k] = (blk[k] > 0) ? (int16_t)(blk[k] + bit) : (int16_t)(blk[k] - bit);
+                    }
+                } else {
+                    if (r == 0) {
+                        break;
+                    }
+                    r--;
+                }
+                k++;
+            }
+
+            if (s != 0 && k <= se) {
+                blk[k] = (int16_t)new_val;
+            }
+            k++;
+        }
+    }
+
+    if (*eobrun > 0u) {
+        while (k <= se) {
+            if (blk[k] != 0) {
+                uint32_t ref_bit = 0u;
+                int32_t mag;
+                if (!sol__jpg_bs_bits(bs, 1, &ref_bit)) {
+                    return false;
+                }
+                mag = (blk[k] < 0) ? -(int32_t)blk[k] : (int32_t)blk[k];
+                if (ref_bit != 0u && (mag & bit) == 0) {
+                    blk[k] = (blk[k] > 0) ? (int16_t)(blk[k] + bit) : (int16_t)(blk[k] - bit);
+                }
+            }
+            k++;
+        }
+        (*eobrun)--;
+    }
+    return true;
+}
+
+SOL_PRIVATE void sol__jpg_mcu_to_argb(uint32_t *px, int32_t w, int32_t h, int32_t nf,
+                                      const sol__jpg_comp_t comps[3], int32_t max_h, int32_t max_v,
+                                      int32_t mcu_w, int32_t mcu_h, int32_t mx, int32_t my,
+                                      uint8_t *const mcu_planes[3]) {
+    int32_t py;
+    for (py = 0; py < mcu_h; ++py) {
+        int32_t dy = my * mcu_h + py;
+        int32_t px_i;
+        if (dy >= h) {
+            break;
+        }
+        for (px_i = 0; px_i < mcu_w; ++px_i) {
+            int32_t dx = mx * mcu_w + px_i;
+            uint8_t yv;
+            if (dx >= w) {
+                break;
+            }
+            yv = mcu_planes[0]
+                           [(size_t)(py * comps[0].v_samp / max_v) * (size_t)(comps[0].h_samp * 8) +
+                            (size_t)(px_i * comps[0].h_samp / max_h)];
+            if (nf == 1) {
+                px[(size_t)dy * (size_t)w + (size_t)dx] = SOL_RGB(yv, yv, yv);
+            } else {
+                int32_t cbv = (int32_t)mcu_planes[1][(size_t)(py * comps[1].v_samp / max_v) *
+                                                         (size_t)(comps[1].h_samp * 8) +
+                                                     (size_t)(px_i * comps[1].h_samp / max_h)];
+                int32_t crv = (int32_t)mcu_planes[2][(size_t)(py * comps[2].v_samp / max_v) *
+                                                         (size_t)(comps[2].h_samp * 8) +
+                                                     (size_t)(px_i * comps[2].h_samp / max_h)];
+                int32_t yy = (int32_t)yv;
+                int32_t cb = cbv - 128;
+                int32_t cr = crv - 128;
+                int32_t rr = yy + sol__jpg_div_round((int64_t)91881 * cr, 65536);
+                int32_t gg =
+                    yy - sol__jpg_div_round((int64_t)22554 * cb + (int64_t)46802 * cr, 65536);
+                int32_t bb = yy + sol__jpg_div_round((int64_t)116130 * cb, 65536);
+                px[(size_t)dy * (size_t)w + (size_t)dx] =
+                    SOL_RGB(sol__jpg_clamp_u8(rr), sol__jpg_clamp_u8(gg), sol__jpg_clamp_u8(bb));
+            }
+        }
+    }
+}
+
 SOL_PRIVATE sol_status_t sol__jpg_apply_exif(sol_image_t *img, uint16_t orient,
                                              sol_arena_t *arena) {
     int32_t w = img->surface.width;
@@ -466,8 +715,8 @@ SOL_PRIVATE sol_status_t sol__jpg_apply_exif(sol_image_t *img, uint16_t orient,
     }
     for (y = 0; y < h; ++y) {
         for (x = 0; x < w; ++x) {
-            int32_t dx = x;
-            int32_t dy = y;
+            int32_t dx;
+            int32_t dy;
             if (orient == 5u) {
                 dx = y;
                 dy = x;
@@ -508,15 +757,25 @@ sol_status_t sol_image_load_jpeg_mem(sol_image_t *img, const uint8_t *data, size
     int32_t h = 0;
     int32_t max_h = 1;
     int32_t max_v = 1;
+    int32_t mcu_w = 8;
+    int32_t mcu_h = 8;
+    int32_t mcus_x = 0;
+    int32_t mcus_y = 0;
+    int32_t c_bx[3] = {0, 0, 0};
+    int32_t c_by[3] = {0, 0, 0};
+    int16_t *prog_coefs[3] = {NULL, NULL, NULL};
+    uint8_t *mcu_planes[3] = {NULL, NULL, NULL};
     uint16_t restart_interval = 0u;
     uint16_t exif_orient = 1u;
     bool has_sof = false;
-    bool has_sos = false;
+    bool is_progressive = false;
+    bool decoded_baseline = false;
     size_t pos = 2u;
     size_t entry_mark;
     size_t scratch_mark = 0u;
-    uint8_t *mcu_planes[3] = {NULL, NULL, NULL};
     uint32_t *px = NULL;
+    bool pending_marker = false;
+    uint8_t next_marker = 0u;
 
     if (img == NULL || data == NULL || size < 4u || data[0] != 0xFFu || data[1] != 0xD8u) {
         return SOL_ERR_INVALID_ARG;
@@ -529,21 +788,27 @@ sol_status_t sol_image_load_jpeg_mem(sol_image_t *img, const uint8_t *data, size
     SOL_MEMSET(comps, 0, sizeof(comps));
     entry_mark = (arena != NULL) ? sol_arena_mark(arena) : 0u;
 
-    while (pos < size) {
+    while (pending_marker || pos < size) {
         uint8_t marker;
         uint16_t seg_len;
         const uint8_t *seg;
 
-        while (pos < size && data[pos] != 0xFFu) {
-            pos++;
+        if (pending_marker) {
+            marker = next_marker;
+            pending_marker = false;
+        } else {
+            while (pos < size && data[pos] != 0xFFu) {
+                pos++;
+            }
+            while (pos < size && data[pos] == 0xFFu) {
+                pos++;
+            }
+            if (pos >= size) {
+                break;
+            }
+            marker = data[pos++];
         }
-        while (pos < size && data[pos] == 0xFFu) {
-            pos++;
-        }
-        if (pos >= size) {
-            break;
-        }
-        marker = data[pos++];
+
         if (marker == 0xD9u) {
             break;
         }
@@ -551,11 +816,11 @@ sol_status_t sol_image_load_jpeg_mem(sol_image_t *img, const uint8_t *data, size
             continue;
         }
         if (pos + 2u > size) {
-            return SOL_ERR_INVALID_ARG;
+            goto fail;
         }
         seg_len = sol__jpg_be16(data + pos);
         if (seg_len < 2u || (size_t)seg_len > size - pos) {
-            return SOL_ERR_INVALID_ARG;
+            goto fail;
         }
         seg = data + pos + 2u;
         seg_len = (uint16_t)(seg_len - 2u);
@@ -571,18 +836,18 @@ sol_status_t sol_image_load_jpeg_mem(sol_image_t *img, const uint8_t *data, size
                 uint8_t tq = (uint8_t)(pq_tq & 0x0Fu);
                 size_t k;
                 if (tq >= 4u || pq > 1u) {
-                    return SOL_ERR_INVALID_ARG;
+                    goto fail;
                 }
                 if (pq == 0u) {
                     if (sp + 64u > (size_t)seg_len) {
-                        return SOL_ERR_INVALID_ARG;
+                        goto fail;
                     }
                     for (k = 0u; k < 64u; ++k) {
                         qtables[tq][k] = (int32_t)seg[sp++];
                     }
                 } else {
                     if (sp + 128u > (size_t)seg_len) {
-                        return SOL_ERR_INVALID_ARG;
+                        goto fail;
                     }
                     for (k = 0u; k < 64u; ++k) {
                         qtables[tq][k] = (int32_t)sol__jpg_be16(seg + sp);
@@ -602,13 +867,13 @@ sol_status_t sol_image_load_jpeg_mem(sol_image_t *img, const uint8_t *data, size
                 size_t k;
                 sp += 16u;
                 if (tc > 1u || th >= 4u) {
-                    return SOL_ERR_INVALID_ARG;
+                    goto fail;
                 }
                 for (k = 0u; k < 16u; ++k) {
                     total += (size_t)counts[k];
                 }
                 if (total > 256u || sp + total > (size_t)seg_len) {
-                    return SOL_ERR_INVALID_ARG;
+                    goto fail;
                 }
                 sol__jpg_huff_build((tc == 0u) ? &dc_huffs[th] : &ac_huffs[th], counts, seg + sp,
                                     total);
@@ -616,17 +881,18 @@ sol_status_t sol_image_load_jpeg_mem(sol_image_t *img, const uint8_t *data, size
             }
         } else if (marker == 0xDDu && seg_len >= 2u) {
             restart_interval = sol__jpg_be16(seg);
-        } else if (marker == 0xC0u) {
+        } else if (marker == 0xC0u || marker == 0xC1u || marker == 0xC2u) {
             int32_t i;
-            if (seg_len < 6u || seg[0] != 8u) {
-                return SOL_ERR_INVALID_ARG;
+            if (has_sof || seg_len < 6u || seg[0] != 8u) {
+                goto fail;
             }
+            is_progressive = (marker == 0xC2u);
             h = (int32_t)sol__jpg_be16(seg + 1u);
             w = (int32_t)sol__jpg_be16(seg + 3u);
             nf = (int32_t)seg[5];
             if (w <= 0 || h <= 0 || w > SOL_IMG_MAX_DIM || h > SOL_IMG_MAX_DIM ||
                 (nf != 1 && nf != 3) || seg_len < (uint16_t)(6 + nf * 3)) {
-                return SOL_ERR_INVALID_ARG;
+                goto fail;
             }
             max_h = 1;
             max_v = 1;
@@ -639,7 +905,7 @@ sol_status_t sol_image_load_jpeg_mem(sol_image_t *img, const uint8_t *data, size
                 comps[i].q_id = qid;
                 if (comps[i].h_samp < 1u || comps[i].h_samp > 4u || comps[i].v_samp < 1u ||
                     comps[i].v_samp > 4u || qid >= 4u) {
-                    return SOL_ERR_INVALID_ARG;
+                    goto fail;
                 }
                 if ((int32_t)comps[i].h_samp > max_h) {
                     max_h = (int32_t)comps[i].h_samp;
@@ -648,166 +914,275 @@ sol_status_t sol_image_load_jpeg_mem(sol_image_t *img, const uint8_t *data, size
                     max_v = (int32_t)comps[i].v_samp;
                 }
             }
+            mcu_w = max_h * 8;
+            mcu_h = max_v * 8;
+            mcus_x = (w + mcu_w - 1) / mcu_w;
+            mcus_y = (h + mcu_h - 1) / mcu_h;
+            for (i = 0; i < nf; ++i) {
+                c_bx[i] = mcus_x * (int32_t)comps[i].h_samp;
+                c_by[i] = mcus_y * (int32_t)comps[i].v_samp;
+            }
             has_sof = true;
-        } else if (marker == 0xC2u) {
-            return SOL_ERR_INVALID_ARG; /* Progressive JPEG out of scope for baseline decoder */
         } else if (marker == 0xDAu) {
             int32_t ns;
+            int32_t scan_comp[3] = {0, 0, 0};
+            int32_t ss;
+            int32_t se;
+            int32_t ah;
+            int32_t al;
             int32_t i;
+            sol__jpg_bs_t bs;
+
             if (!has_sof || seg_len < 1u) {
-                return SOL_ERR_INVALID_ARG;
+                goto fail;
             }
             ns = (int32_t)seg[0];
-            if (ns != nf || seg_len < (uint16_t)(1 + ns * 2 + 3)) {
-                return SOL_ERR_INVALID_ARG;
+            if (ns < 1 || ns > nf || seg_len < (uint16_t)(1 + ns * 2 + 3)) {
+                goto fail;
             }
             for (i = 0; i < ns; ++i) {
                 uint8_t cid = seg[1 + i * 2];
                 uint8_t td_ta = seg[1 + i * 2 + 1];
                 int32_t c_idx;
+                bool matched = false;
                 for (c_idx = 0; c_idx < nf; ++c_idx) {
                     if (comps[c_idx].id == cid) {
                         comps[c_idx].dc_id = (uint8_t)(td_ta >> 4);
                         comps[c_idx].ac_id = (uint8_t)(td_ta & 0x0Fu);
                         if (comps[c_idx].dc_id >= 4u || comps[c_idx].ac_id >= 4u) {
-                            return SOL_ERR_INVALID_ARG;
+                            goto fail;
                         }
+                        scan_comp[i] = c_idx;
+                        matched = true;
                         break;
                     }
                 }
+                if (!matched) {
+                    goto fail;
+                }
             }
-            has_sos = true;
-            break;
+            ss = (int32_t)seg[1 + ns * 2];
+            se = (int32_t)seg[1 + ns * 2 + 1];
+            ah = (int32_t)(seg[1 + ns * 2 + 2] >> 4);
+            al = (int32_t)(seg[1 + ns * 2 + 2] & 0x0Fu);
+
+            if (px == NULL) {
+                px = sol__img_alloc_pixels(img, w, h, arena);
+                if (px == NULL) {
+                    goto fail_oom;
+                }
+                scratch_mark = (arena != NULL) ? sol_arena_mark(arena) : 0u;
+                for (i = 0; i < nf; ++i) {
+                    mcu_planes[i] = (uint8_t *)sol__tmp_alloc((size_t)mcu_w * (size_t)mcu_h, arena);
+                    if (mcu_planes[i] == NULL) {
+                        goto fail_oom;
+                    }
+                }
+                if (is_progressive) {
+                    for (i = 0; i < nf; ++i) {
+                        size_t blk_cnt;
+                        size_t bytes;
+                        if (sol__mul_overflow_sz((size_t)c_bx[i], (size_t)c_by[i], &blk_cnt) ||
+                            sol__mul_overflow_sz(blk_cnt, 64u * sizeof(int16_t), &bytes)) {
+                            goto fail_oom;
+                        }
+                        prog_coefs[i] = (int16_t *)sol__tmp_alloc(bytes, arena);
+                        if (prog_coefs[i] == NULL) {
+                            goto fail_oom;
+                        }
+                        SOL_MEMSET(prog_coefs[i], 0, bytes);
+                    }
+                }
+            }
+
+            SOL_MEMSET(&bs, 0, sizeof(bs));
+            bs.data = data;
+            bs.size = size;
+            bs.pos = pos;
+
+            if (!is_progressive) {
+                int32_t mx;
+                int32_t my;
+                uint32_t mcu_done = 0u;
+                for (i = 0; i < nf; ++i) {
+                    if (!qvalid[comps[i].q_id] || !dc_huffs[comps[i].dc_id].valid ||
+                        !ac_huffs[comps[i].ac_id].valid) {
+                        goto fail;
+                    }
+                }
+                for (my = 0; my < mcus_y; ++my) {
+                    for (mx = 0; mx < mcus_x; ++mx) {
+                        if (restart_interval > 0u && mcu_done > 0u &&
+                            (mcu_done % (uint32_t)restart_interval) == 0u) {
+                            int32_t ci;
+                            for (ci = 0; ci < nf; ++ci) {
+                                comps[ci].dc_pred = 0;
+                            }
+                            sol__jpg_bs_consume_rst(&bs);
+                        }
+                        for (i = 0; i < nf; ++i) {
+                            int32_t hs = (int32_t)comps[i].h_samp;
+                            int32_t vs = (int32_t)comps[i].v_samp;
+                            int32_t pw = hs * 8;
+                            int32_t bv;
+                            int32_t bh;
+                            for (bv = 0; bv < vs; ++bv) {
+                                for (bh = 0; bh < hs; ++bh) {
+                                    uint8_t blk[64];
+                                    int32_t by;
+                                    if (!sol__jpg_decode_block(&bs, &comps[i],
+                                                               qtables[comps[i].q_id],
+                                                               &dc_huffs[comps[i].dc_id],
+                                                               &ac_huffs[comps[i].ac_id], blk)) {
+                                        SOL_MEMSET(blk, 128, sizeof(blk));
+                                    }
+                                    for (by = 0; by < 8; ++by) {
+                                        SOL_MEMCPY(mcu_planes[i] +
+                                                       (size_t)(bv * 8 + by) * (size_t)pw +
+                                                       (size_t)(bh * 8),
+                                                   blk + (size_t)by * 8u, 8u);
+                                    }
+                                }
+                            }
+                        }
+                        sol__jpg_mcu_to_argb(px, w, h, nf, comps, max_h, max_v, mcu_w, mcu_h, mx,
+                                             my, mcu_planes);
+                        mcu_done++;
+                    }
+                }
+                decoded_baseline = true;
+                break;
+            } else {
+                uint32_t eobrun = 0u;
+                uint32_t todo = 0u;
+                if (ss > se || se > 63 || ah > 13 || al > 13) {
+                    goto fail;
+                }
+                for (i = 0; i < ns; ++i) {
+                    comps[scan_comp[i]].dc_pred = 0;
+                }
+                if (ss == 0) {
+                    int32_t my;
+                    int32_t mx;
+                    if (se != 0) {
+                        goto fail;
+                    }
+                    for (my = 0; my < mcus_y; ++my) {
+                        for (mx = 0; mx < mcus_x; ++mx) {
+                            if (restart_interval > 0u && todo > 0u &&
+                                (todo % (uint32_t)restart_interval) == 0u) {
+                                for (i = 0; i < ns; ++i) {
+                                    comps[scan_comp[i]].dc_pred = 0;
+                                }
+                                sol__jpg_bs_consume_rst(&bs);
+                            }
+                            for (i = 0; i < ns; ++i) {
+                                int32_t ci = scan_comp[i];
+                                int32_t hs = (int32_t)comps[ci].h_samp;
+                                int32_t vs = (int32_t)comps[ci].v_samp;
+                                int32_t bv;
+                                int32_t bh;
+                                for (bv = 0; bv < vs; ++bv) {
+                                    for (bh = 0; bh < hs; ++bh) {
+                                        int32_t bx_i = mx * hs + bh;
+                                        int32_t by_i = my * vs + bv;
+                                        int16_t *blk =
+                                            prog_coefs[ci] +
+                                            ((size_t)by_i * (size_t)c_bx[ci] + (size_t)bx_i) * 64u;
+                                        sol__jpg_prog_dc_block(&bs, &comps[ci],
+                                                               &dc_huffs[comps[ci].dc_id], blk, ah,
+                                                               al);
+                                    }
+                                }
+                            }
+                            todo++;
+                        }
+                    }
+                } else {
+                    int32_t ci = scan_comp[0];
+                    int32_t comp_w = (w * (int32_t)comps[ci].h_samp + max_h - 1) / max_h;
+                    int32_t comp_h = (h * (int32_t)comps[ci].v_samp + max_v - 1) / max_v;
+                    int32_t nx = (comp_w + 7) / 8;
+                    int32_t ny = (comp_h + 7) / 8;
+                    int32_t by_i;
+                    int32_t bx_i;
+                    if (ns != 1) {
+                        goto fail;
+                    }
+                    if (nx > c_bx[ci]) {
+                        nx = c_bx[ci];
+                    }
+                    if (ny > c_by[ci]) {
+                        ny = c_by[ci];
+                    }
+                    for (by_i = 0; by_i < ny; ++by_i) {
+                        for (bx_i = 0; bx_i < nx; ++bx_i) {
+                            int16_t *blk;
+                            if (restart_interval > 0u && todo > 0u &&
+                                (todo % (uint32_t)restart_interval) == 0u) {
+                                eobrun = 0u;
+                                sol__jpg_bs_consume_rst(&bs);
+                            }
+                            blk = prog_coefs[ci] +
+                                  ((size_t)by_i * (size_t)c_bx[ci] + (size_t)bx_i) * 64u;
+                            sol__jpg_prog_ac_block(&bs, &ac_huffs[comps[ci].ac_id], blk, ss, se, ah,
+                                                   al, &eobrun);
+                            todo++;
+                        }
+                    }
+                }
+                next_marker = sol__jpg_bs_next_marker(&bs, &pos);
+                pending_marker = true;
+            }
         }
     }
 
-    if (!has_sof || !has_sos) {
-        return SOL_ERR_INVALID_ARG;
+    if (!has_sof || px == NULL) {
+        goto fail;
     }
 
-    {
-        int32_t i;
-        for (i = 0; i < nf; ++i) {
-            if (!qvalid[comps[i].q_id] || !dc_huffs[comps[i].dc_id].valid ||
-                !ac_huffs[comps[i].ac_id].valid) {
-                return SOL_ERR_INVALID_ARG;
-            }
-        }
-    }
-
-    px = sol__img_alloc_pixels(img, w, h, arena);
-    if (px == NULL) {
-        return SOL_ERR_OUT_OF_BOUNDS;
-    }
-    scratch_mark = (arena != NULL) ? sol_arena_mark(arena) : 0u;
-
-    {
-        int32_t mcu_w = max_h * 8;
-        int32_t mcu_h = max_v * 8;
-        int32_t mcus_x = (w + mcu_w - 1) / mcu_w;
-        int32_t mcus_y = (h + mcu_h - 1) / mcu_h;
-        size_t mcu_plane_sz = (size_t)mcu_w * (size_t)mcu_h;
-        sol__jpg_bs_t bs;
-        int32_t mx;
+    if (is_progressive && !decoded_baseline) {
         int32_t my;
-        uint32_t mcu_done = 0u;
-        int32_t c_idx;
-
-        for (c_idx = 0; c_idx < nf; ++c_idx) {
-            mcu_planes[c_idx] = (uint8_t *)sol__tmp_alloc(mcu_plane_sz, arena);
-            if (mcu_planes[c_idx] == NULL) {
+        int32_t mx;
+        int32_t ci;
+        for (ci = 0; ci < nf; ++ci) {
+            if (!qvalid[comps[ci].q_id]) {
                 goto fail;
             }
         }
-
-        SOL_MEMSET(&bs, 0, sizeof(bs));
-        bs.data = data;
-        bs.size = size;
-        bs.pos = pos;
-
         for (my = 0; my < mcus_y; ++my) {
             for (mx = 0; mx < mcus_x; ++mx) {
-                if (restart_interval > 0u && mcu_done > 0u &&
-                    (mcu_done % (uint32_t)restart_interval) == 0u) {
-                    int32_t ci;
-                    for (ci = 0; ci < nf; ++ci) {
-                        comps[ci].dc_pred = 0;
-                    }
-                    bs.bit_buf = 0u;
-                    bs.bit_cnt = 0;
-                    bs.hit_marker = false;
-                }
-
-                for (c_idx = 0; c_idx < nf; ++c_idx) {
-                    int32_t hs = (int32_t)comps[c_idx].h_samp;
-                    int32_t vs = (int32_t)comps[c_idx].v_samp;
+                for (ci = 0; ci < nf; ++ci) {
+                    int32_t hs = (int32_t)comps[ci].h_samp;
+                    int32_t vs = (int32_t)comps[ci].v_samp;
                     int32_t pw = hs * 8;
                     int32_t bv;
                     int32_t bh;
                     for (bv = 0; bv < vs; ++bv) {
                         for (bh = 0; bh < hs; ++bh) {
-                            uint8_t blk[64];
-                            int32_t by;
-                            if (!sol__jpg_decode_block(&bs, &comps[c_idx],
-                                                       qtables[comps[c_idx].q_id],
-                                                       &dc_huffs[comps[c_idx].dc_id],
-                                                       &ac_huffs[comps[c_idx].ac_id], blk)) {
-                                SOL_MEMSET(blk, 128, sizeof(blk));
+                            int32_t bx_i = mx * hs + bh;
+                            int32_t by_i = my * vs + bv;
+                            const int16_t *src_b =
+                                prog_coefs[ci] +
+                                ((size_t)by_i * (size_t)c_bx[ci] + (size_t)bx_i) * 64u;
+                            int32_t dblk[64];
+                            uint8_t blk_px[64];
+                            int32_t k;
+                            for (k = 0; k < 64; ++k) {
+                                dblk[k_jpg_zigzag[k]] =
+                                    (int32_t)src_b[k] * qtables[comps[ci].q_id][k];
                             }
-                            for (by = 0; by < 8; ++by) {
-                                SOL_MEMCPY(mcu_planes[c_idx] +
-                                               (size_t)(bv * 8 + by) * (size_t)pw + (size_t)(bh * 8),
-                                           blk + (size_t)by * 8u, 8u);
-                            }
-                        }
-                    }
-                }
-
-                /* Convert MCU planes to ARGB8888 output */
-                {
-                    int32_t py;
-                    for (py = 0; py < mcu_h; ++py) {
-                        int32_t dy = my * mcu_h + py;
-                        int32_t px_i;
-                        if (dy >= h) {
-                            break;
-                        }
-                        for (px_i = 0; px_i < mcu_w; ++px_i) {
-                            int32_t dx = mx * mcu_w + px_i;
-                            uint8_t yv;
-                            if (dx >= w) {
-                                break;
-                            }
-                            yv = mcu_planes[0][(size_t)(py * comps[0].v_samp / max_v) *
-                                                   (size_t)(comps[0].h_samp * 8) +
-                                               (size_t)(px_i * comps[0].h_samp / max_h)];
-                            if (nf == 1) {
-                                px[(size_t)dy * (size_t)w + (size_t)dx] = SOL_RGB(yv, yv, yv);
-                            } else {
-                                int32_t cbv =
-                                    (int32_t)mcu_planes[1][(size_t)(py * comps[1].v_samp / max_v) *
-                                                               (size_t)(comps[1].h_samp * 8) +
-                                                           (size_t)(px_i * comps[1].h_samp / max_h)];
-                                int32_t crv =
-                                    (int32_t)mcu_planes[2][(size_t)(py * comps[2].v_samp / max_v) *
-                                                               (size_t)(comps[2].h_samp * 8) +
-                                                           (size_t)(px_i * comps[2].h_samp / max_h)];
-                                int32_t yy = (int32_t)yv;
-                                int32_t cb = cbv - 128;
-                                int32_t cr = crv - 128;
-                                int32_t rr = yy + sol__jpg_div_round((int64_t)91881 * cr, 65536);
-                                int32_t gg = yy - sol__jpg_div_round((int64_t)22554 * cb +
-                                                                         (int64_t)46802 * cr,
-                                                                     65536);
-                                int32_t bb = yy + sol__jpg_div_round((int64_t)116130 * cb, 65536);
-                                px[(size_t)dy * (size_t)w + (size_t)dx] =
-                                    SOL_RGB(sol__jpg_clamp_u8(rr), sol__jpg_clamp_u8(gg),
-                                            sol__jpg_clamp_u8(bb));
+                            sol__jpg_idct8x8(dblk, blk_px);
+                            for (k = 0; k < 8; ++k) {
+                                SOL_MEMCPY(mcu_planes[ci] + (size_t)(bv * 8 + k) * (size_t)pw +
+                                               (size_t)(bh * 8),
+                                           blk_px + (size_t)k * 8u, 8u);
                             }
                         }
                     }
                 }
-                mcu_done++;
+                sol__jpg_mcu_to_argb(px, w, h, nf, comps, max_h, max_v, mcu_w, mcu_h, mx, my,
+                                     mcu_planes);
             }
         }
     }
@@ -818,11 +1193,12 @@ sol_status_t sol_image_load_jpeg_mem(sol_image_t *img, const uint8_t *data, size
         int32_t i;
         for (i = 0; i < 3; ++i) {
             sol__tmp_free(mcu_planes[i], NULL);
+            sol__tmp_free(prog_coefs[i], NULL);
         }
     }
 
     if (sol__jpg_apply_exif(img, exif_orient, arena) != SOL_OK) {
-        goto fail_exif;
+        goto fail_oom;
     }
     return SOL_OK;
 
@@ -834,16 +1210,22 @@ fail:
         int32_t i;
         for (i = 0; i < 3; ++i) {
             sol__tmp_free(mcu_planes[i], NULL);
+            sol__tmp_free(prog_coefs[i], NULL);
         }
         sol_image_destroy(img);
     }
-    return SOL_ERR_OUT_OF_BOUNDS;
+    return SOL_ERR_INVALID_ARG;
 
-fail_exif:
+fail_oom:
     if (arena != NULL) {
         sol_arena_rewind(arena, entry_mark);
         SOL_MEMSET(img, 0, sizeof(*img));
     } else {
+        int32_t i;
+        for (i = 0; i < 3; ++i) {
+            sol__tmp_free(mcu_planes[i], NULL);
+            sol__tmp_free(prog_coefs[i], NULL);
+        }
         sol_image_destroy(img);
     }
     return SOL_ERR_OUT_OF_BOUNDS;
@@ -1078,7 +1460,6 @@ sol_status_t sol_image_encode_jpeg(const sol_surface_t *surf, int32_t quality, u
     bw.out = out_buf;
     bw.cap = capacity;
 
-    /* SOI + APP0 (JFIF 1.01) */
     {
         static const uint8_t k_jfif[20] = {0xFFu, 0xD8u, 0xFFu, 0xE0u, 0x00u, 0x10u, 'J',
                                            'F',   'I',   'F',   0x00u, 0x01u, 0x01u, 0x00u,
@@ -1086,7 +1467,6 @@ sol_status_t sol_image_encode_jpeg(const sol_surface_t *surf, int32_t quality, u
         sol__jpg_wbytes(&bw, k_jfif, sizeof(k_jfif));
     }
 
-    /* DQT (lum id=0, chr id=1) */
     sol__jpg_wbe16(&bw, 0xFFDBu);
     sol__jpg_wbe16(&bw, 67u);
     sol__jpg_wb(&bw, 0u);
@@ -1097,7 +1477,6 @@ sol_status_t sol_image_encode_jpeg(const sol_surface_t *surf, int32_t quality, u
     sol__jpg_wb(&bw, 1u);
     sol__jpg_wbytes(&bw, qt_chr, 64u);
 
-    /* SOF0 (Baseline 4:4:4 YCbCr) */
     sol__jpg_wbe16(&bw, 0xFFC0u);
     sol__jpg_wbe16(&bw, 17u);
     sol__jpg_wb(&bw, 8u);
@@ -1114,7 +1493,6 @@ sol_status_t sol_image_encode_jpeg(const sol_surface_t *surf, int32_t quality, u
     sol__jpg_wb(&bw, 0x11u);
     sol__jpg_wb(&bw, 1u);
 
-    /* DHT (DC0 lum, DC1 chr, AC0 shared) */
     sol__jpg_wbe16(&bw, 0xFFC4u);
     sol__jpg_wbe16(&bw, 31u);
     sol__jpg_wb(&bw, 0x00u);
@@ -1133,7 +1511,6 @@ sol_status_t sol_image_encode_jpeg(const sol_surface_t *surf, int32_t quality, u
     sol__jpg_wbytes(&bw, k_jpg_ac_lum_bits, 16u);
     sol__jpg_wbytes(&bw, k_jpg_ac_lum_vals, 162u);
 
-    /* SOS */
     sol__jpg_wbe16(&bw, 0xFFDAu);
     sol__jpg_wbe16(&bw, 12u);
     sol__jpg_wb(&bw, 3u);
@@ -1147,7 +1524,6 @@ sol_status_t sol_image_encode_jpeg(const sol_surface_t *surf, int32_t quality, u
     sol__jpg_wb(&bw, 63u);
     sol__jpg_wb(&bw, 0u);
 
-    /* Entropy-coded 8x8 MCUs */
     for (by = 0; by < surf->height; by += 8) {
         for (bx = 0; bx < surf->width; bx += 8) {
             int32_t blk_y[64];
@@ -1165,10 +1541,8 @@ sol_status_t sol_image_encode_jpeg(const sol_surface_t *surf, int32_t quality, u
                     int32_t gg = (int32_t)SOL_COLOR_G(c);
                     int32_t bb = (int32_t)SOL_COLOR_B(c);
                     int32_t yy = sol__jpg_div_round(19595 * rr + 38470 * gg + 7471 * bb, 65536);
-                    int32_t cb =
-                        sol__jpg_div_round(-11056 * rr - 21712 * gg + 32768 * bb, 65536);
-                    int32_t cr =
-                        sol__jpg_div_round(32768 * rr - 27440 * gg - 5328 * bb, 65536);
+                    int32_t cb = sol__jpg_div_round(-11056 * rr - 21712 * gg + 32768 * bb, 65536);
+                    int32_t cr = sol__jpg_div_round(32768 * rr - 27440 * gg - 5328 * bb, 65536);
                     blk_y[py * 8 + px] = yy - 128;
                     blk_cb[py * 8 + px] = cb;
                     blk_cr[py * 8 + px] = cr;
@@ -1182,7 +1556,7 @@ sol_status_t sol_image_encode_jpeg(const sol_surface_t *surf, int32_t quality, u
     }
 
     sol__jpg_eflush(&bw);
-    sol__jpg_wbe16(&bw, 0xFFD9u); /* EOI */
+    sol__jpg_wbe16(&bw, 0xFFD9u);
 
     if (out_written != NULL) {
         *out_written = bw.pos;

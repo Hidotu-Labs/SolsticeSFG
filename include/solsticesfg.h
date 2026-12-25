@@ -539,53 +539,53 @@ SOL_API sol_status_t sol_surface_rotate_90(sol_surface_t *dst, const sol_surface
  * Phase 4.2: Zero-Dependency Image Decoders & Encoders
  * ============================================================================ */
 
- typedef enum sol_image_format {
-     SOL_IMG_UNKNOWN = 0,
-     SOL_IMG_PPM,
-     SOL_IMG_BMP,
-     SOL_IMG_TGA,
-     SOL_IMG_QOI,
-     SOL_IMG_PNG,
-     SOL_IMG_ICO,
-     SOL_IMG_GIF,
-     SOL_IMG_JPEG
- } sol_image_format_t;
+typedef enum sol_image_format {
+    SOL_IMG_UNKNOWN = 0,
+    SOL_IMG_PPM,
+    SOL_IMG_BMP,
+    SOL_IMG_TGA,
+    SOL_IMG_QOI,
+    SOL_IMG_PNG,
+    SOL_IMG_ICO,
+    SOL_IMG_GIF,
+    SOL_IMG_JPEG
+} sol_image_format_t;
 
- typedef struct sol_image_info {
-     sol_image_format_t format;
-     int32_t width;
-     int32_t height;
-     int32_t bits_per_pixel;
-     bool has_alpha;
-     uint32_t frame_count;
- } sol_image_info_t;
+typedef struct sol_image_info {
+    sol_image_format_t format;
+    int32_t width;
+    int32_t height;
+    int32_t bits_per_pixel;
+    bool has_alpha;
+    uint32_t frame_count;
+} sol_image_info_t;
 
- typedef struct sol_image {
-     sol_surface_t surface;
-     uint32_t *pixels;
-     bool owns_memory;
- } sol_image_t;
+typedef struct sol_image {
+    sol_surface_t surface;
+    uint32_t *pixels;
+    bool owns_memory;
+} sol_image_t;
 
- SOL_API void sol_image_destroy(sol_image_t *img);
- SOL_API sol_image_format_t sol_image_detect(const uint8_t *data, size_t size);
- SOL_API sol_status_t sol_image_probe_mem(sol_image_info_t *out_info, const uint8_t *data,
-                                          size_t size);
+SOL_API void sol_image_destroy(sol_image_t *img);
+SOL_API sol_image_format_t sol_image_detect(const uint8_t *data, size_t size);
+SOL_API sol_status_t sol_image_probe_mem(sol_image_info_t *out_info, const uint8_t *data,
+                                         size_t size);
 
- /* In-Memory Decoders (pass arena != NULL for freestanding/zero-heap, or NULL for SOL_MALLOC) */
- SOL_API sol_status_t sol_image_load_mem(sol_image_t *img, const uint8_t *data, size_t size,
-                                         sol_arena_t *arena);
- SOL_API sol_status_t sol_image_load_ppm_mem(sol_image_t *img, const uint8_t *data, size_t size,
-                                             sol_arena_t *arena);
- SOL_API sol_status_t sol_image_load_bmp_mem(sol_image_t *img, const uint8_t *data, size_t size,
-                                             sol_arena_t *arena);
- SOL_API sol_status_t sol_image_load_tga_mem(sol_image_t *img, const uint8_t *data, size_t size,
-                                             sol_arena_t *arena);
- SOL_API sol_status_t sol_image_load_qoi_mem(sol_image_t *img, const uint8_t *data, size_t size,
-                                             sol_arena_t *arena);
- SOL_API sol_status_t sol_image_load_png_mem(sol_image_t *img, const uint8_t *data, size_t size,
-                                             sol_arena_t *arena);
- SOL_API sol_status_t sol_image_load_ico_mem(sol_image_t *img, const uint8_t *data, size_t size,
-                                             int32_t preferred_size, sol_arena_t *arena);
+/* In-Memory Decoders (pass arena != NULL for freestanding/zero-heap, or NULL for SOL_MALLOC) */
+SOL_API sol_status_t sol_image_load_mem(sol_image_t *img, const uint8_t *data, size_t size,
+                                        sol_arena_t *arena);
+SOL_API sol_status_t sol_image_load_ppm_mem(sol_image_t *img, const uint8_t *data, size_t size,
+                                            sol_arena_t *arena);
+SOL_API sol_status_t sol_image_load_bmp_mem(sol_image_t *img, const uint8_t *data, size_t size,
+                                            sol_arena_t *arena);
+SOL_API sol_status_t sol_image_load_tga_mem(sol_image_t *img, const uint8_t *data, size_t size,
+                                            sol_arena_t *arena);
+SOL_API sol_status_t sol_image_load_qoi_mem(sol_image_t *img, const uint8_t *data, size_t size,
+                                            sol_arena_t *arena);
+SOL_API sol_status_t sol_image_load_png_mem(sol_image_t *img, const uint8_t *data, size_t size,
+                                            sol_arena_t *arena);
+SOL_API sol_status_t sol_image_load_ico_mem(sol_image_t *img, const uint8_t *data, size_t size,
+                                            int32_t preferred_size, sol_arena_t *arena);
 
 /* In-Memory Encoders (pass out_buf == NULL to query required buffer size) */
 SOL_API sol_status_t sol_image_encode_ppm(const sol_surface_t *surf, uint8_t *out_buf,
@@ -623,7 +623,6 @@ SOL_API sol_status_t sol_gif_encode_mem(const sol_gif_frame_t *frames, size_t fr
                                         uint8_t *out_buf, size_t capacity, size_t *out_written);
 SOL_API sol_status_t sol_image_encode_gif(const sol_surface_t *surf, uint8_t *out_buf,
                                           size_t capacity, size_t *out_written);
-
 
 /* Baseline JPEG (sol_jpeg.c) */
 SOL_API sol_status_t sol_image_load_jpeg_mem(sol_image_t *img, const uint8_t *data, size_t size,
@@ -1564,6 +1563,68 @@ SOL_API int32_t sol_tween_step(sol_tween_t *tw, int64_t dt);
 SOL_API int32_t sol_tween_lerp_i32(const sol_tween_t *tw, int32_t from, int32_t to);
 SOL_API sol_color_t sol_tween_lerp_color(const sol_tween_t *tw, sol_color_t from, sol_color_t to,
                                          bool linear_gamma);
+/* ============================================================================
+ * Phase 10.4: Video Pipeline Interface & YUV->ARGB8888 (sol_video.c)
+ * ============================================================================ */
+
+typedef enum sol_video_fmt {
+    SOL_VFMT_ARGB8888 = 0,
+    SOL_VFMT_I420, /* Planar YUV 4:2:0 (planes: Y, U, V) */
+    SOL_VFMT_NV12, /* Semi-planar Y + interleaved UV (DXVA/NVDEC/VAAPI/VideoToolbox) */
+    SOL_VFMT_NV21, /* Semi-planar Y + interleaved VU */
+    SOL_VFMT_YUY2  /* Packed YUV 4:2:2 (Y0 U Y1 V) */
+} sol_video_fmt_t;
+
+typedef enum sol_yuv_colorspace {
+    SOL_YUV_BT601_LIMITED = 0, /* SD video TV range (Y 16..235, UV 16..240) */
+    SOL_YUV_BT601_FULL,        /* Full range (0..255) */
+    SOL_YUV_BT709_LIMITED,     /* HD/4K video TV range (Y 16..235, UV 16..240) */
+    SOL_YUV_BT709_FULL         /* Full range HD/4K (0..255) */
+} sol_yuv_colorspace_t;
+
+typedef enum sol_video_action {
+    SOL_VIDEO_WAIT = 0, /* Frame is ahead of master clock: keep previous frame */
+    SOL_VIDEO_PRESENT,  /* Render frame now */
+    SOL_VIDEO_DROP      /* Frame is too late: skip to catch up to audio */
+} sol_video_action_t;
+
+typedef struct sol_video_frame {
+    const uint8_t *planes[3];
+    int32_t strides[3];
+    int32_t width;
+    int32_t height;
+    sol_video_fmt_t fmt;
+    sol_yuv_colorspace_t colorspace;
+    int64_t pts_us;
+    int64_t duration_us;
+    uint64_t native_tex_handle; /* Optional zero-copy GPU VRAM texture handle */
+    bool is_keyframe;
+} sol_video_frame_t;
+
+typedef struct sol_video_decoder_vtbl {
+    bool (*next_frame)(void *ctx, sol_video_frame_t *out_frame);
+    bool (*seek)(void *ctx, int64_t target_us, bool exact);
+    int64_t (*duration_us)(void *ctx);
+} sol_video_decoder_vtbl_t;
+
+typedef struct sol_video_sync {
+    int64_t clock_us;
+    int32_t speed_fp16; /* SOL_ANIM_FX16_ONE = 1.0x */
+    int64_t drop_threshold_us;
+    int64_t max_lead_us;
+    uint64_t presented_frames;
+    uint64_t dropped_frames;
+} sol_video_sync_t;
+
+SOL_API sol_status_t sol_video_convert_to_surface(const sol_video_frame_t *frame,
+                                                  sol_surface_t *dst);
+SOL_API sol_status_t sol_video_frame_record(sol_cmd_list_t *cmds, const sol_video_frame_t *frame,
+                                            sol_rect_t dst_rect, bool bilinear);
+
+SOL_API void sol_video_sync_init(sol_video_sync_t *sync);
+SOL_API void sol_video_sync_set_audio_clock(sol_video_sync_t *sync, int64_t audio_pts_us);
+SOL_API int64_t sol_video_sync_step(sol_video_sync_t *sync, int64_t dt_us);
+SOL_API sol_video_action_t sol_video_sync_decide(sol_video_sync_t *sync, int64_t frame_pts_us);
 
 #ifdef __cplusplus
 }

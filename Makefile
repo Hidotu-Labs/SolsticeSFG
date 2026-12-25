@@ -117,7 +117,7 @@ SRC_FILES     := $(wildcard $(SRC_DIR)/*.c)
 SRC_HEADERS   := $(wildcard $(SRC_DIR)/*.h)
 BACKEND_SRCS  := $(wildcard $(BACKEND_DIR)/*.c)
 TEST_SRCS     := $(wildcard $(TEST_DIR)/test_*.c)
-EX_SRCS       := $(filter-out $(EX_DIR)/sandbox.c $(EX_DIR)/visual_bench.c,$(wildcard $(EX_DIR)/*.c))
+EX_SRCS       := $(filter-out $(EX_DIR)/sandbox.c $(EX_DIR)/visual_bench.c $(EX_DIR)/media_viewer.c,$(wildcard $(EX_DIR)/*.c))
 BENCH_SRCS    := $(wildcard $(BENCH_DIR)/*.c)
 
 AMALG_SRC     := $(TOOLS_DIR)/amalgamate.c
@@ -465,6 +465,29 @@ VISUAL_BENCH_GPU_BIN := $(BIN_DIR)/visual_bench_gpu$(EXE)
 GPU_DIR := $(BACKEND_DIR)/gpu
 
 .PHONY: build-visual-bench-gpu visual-bench-gpu
+
+MEDIA_VIEWER_BIN := $(BIN_DIR)/media_viewer$(EXE)
+
+.PHONY: build-media-viewer media-viewer
+
+$(MEDIA_VIEWER_BIN): $(STATIC_LIB) $(EX_DIR)/media_viewer.c $(BACKEND_SRC)
+ifeq ($(strip $(BACKEND_SRC)),)
+	$(call LOG,INFO,No window backend configured for this OS yet.)
+else
+	$(Q)$(call MKDIR_P,$(BIN_DIR))
+	$(call LOG,CC-APP,media_viewer)
+	$(Q)$(CC) $(CPPFLAGS) -I$(BACKEND_DIR) $(CFLAGS) \
+		$(EX_DIR)/media_viewer.c $(BACKEND_SRC) $(STATIC_LIB) \
+		$(LDFLAGS) $(LDLIBS) $(BACKEND_LIBS) -o $(MEDIA_VIEWER_BIN)
+endif
+
+build-media-viewer: $(MEDIA_VIEWER_BIN)
+
+media-viewer: $(MEDIA_VIEWER_BIN)
+ifneq ($(strip $(BACKEND_SRC)),)
+	$(call LOG,RUN,media_viewer)
+	$(Q)$(call RUN_PATH,$(MEDIA_VIEWER_BIN)) $(ARGS)
+endif
 
 ifeq ($(IS_WINDOWS),1)
 $(VISUAL_BENCH_GPU_BIN): $(STATIC_LIB) $(EX_DIR)/visual_bench.c $(BACKEND_SRC) \
