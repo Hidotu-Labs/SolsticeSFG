@@ -47,7 +47,7 @@ extern "C" {
 #endif
 
 #define SOL_VERSION_MAJOR 1
-#define SOL_VERSION_MINOR 1
+#define SOL_VERSION_MINOR 2
 #define SOL_VERSION_PATCH 0
 
 /* Symbol visibility for shared library builds */
@@ -2550,7 +2550,7 @@ bool sol__simd_convert_row(uint32_t *dst, sol_pixel_format_t dst_fmt, const uint
 /* === BEGIN sol_core.c === */
 
 const char *sol_version_string(void) {
-    return "1.1.0";
+    return "1.2.0";
 }
 
 sol_rect_t sol_rect_intersect(sol_rect_t a, sol_rect_t b) {
@@ -12447,13 +12447,13 @@ sol_status_t sol_font_load_ttf_file(sol_font_t *font, const char *path, int32_t 
  * ============================================================================ */
 
 #ifndef SOL_TTF_ATLAS_W
-    #define SOL_TTF_ATLAS_W 512
+    #define SOL_TTF_ATLAS_W 1024
 #endif
 #ifndef SOL_TTF_ATLAS_H
-    #define SOL_TTF_ATLAS_H 512
+    #define SOL_TTF_ATLAS_H 1024
 #endif
 #ifndef SOL_TTF_CACHE_SLOTS
-    #define SOL_TTF_CACHE_SLOTS 256
+    #define SOL_TTF_CACHE_SLOTS 1024
 #endif
 #define SOL__TTF_ATLAS_W SOL_TTF_ATLAS_W
 #define SOL__TTF_ATLAS_H SOL_TTF_ATLAS_H
@@ -13229,16 +13229,16 @@ SOL_PRIVATE bool sol__ttf_load_glyf(sol__ttf_state_t *st, uint16_t gid, int32_t 
         uint16_t last_pt;
         uint16_t n_pts;
         uint16_t instr_len;
-        uint8_t flags_buf[512];
-        int16_t xs_buf[512];
-        int16_t ys_buf[512];
+        uint8_t flags_buf[2048];
+        int16_t xs_buf[2048];
+        int16_t ys_buf[2048];
         uint16_t i;
 
         if (pos + (size_t)nc * 2u + 2u > glen) {
             return false;
         }
         last_pt = sol__ttf_u16(g + pos + (size_t)(nc - 1u) * 2u);
-        if (last_pt >= 512u) {
+        if (last_pt >= 2048u) {
             return false;
         }
         n_pts = (uint16_t)(last_pt + 1u);
@@ -14584,26 +14584,29 @@ fail:
 bool sol_font_get_atlas(const sol_font_t *font, const uint8_t **out_pixels, int32_t *out_w,
                         int32_t *out_h, uint32_t *out_version) {
     const sol__ttf_state_t *st;
+    bool ok = false;
     if (font == NULL || font->kind != SOL_FONT_TTF || font->ttf_state == NULL) {
         return false;
     }
+    sol__ttf_lock();
     st = (const sol__ttf_state_t *)font->ttf_state;
-    if (st->atlas == NULL) {
-        return false;
+    if (st->atlas != NULL) {
+        if (out_pixels != NULL) {
+            *out_pixels = st->atlas;
+        }
+        if (out_w != NULL) {
+            *out_w = SOL__TTF_ATLAS_W;
+        }
+        if (out_h != NULL) {
+            *out_h = SOL__TTF_ATLAS_H;
+        }
+        if (out_version != NULL) {
+            *out_version = st->atlas_version;
+        }
+        ok = true;
     }
-    if (out_pixels != NULL) {
-        *out_pixels = st->atlas;
-    }
-    if (out_w != NULL) {
-        *out_w = SOL__TTF_ATLAS_W;
-    }
-    if (out_h != NULL) {
-        *out_h = SOL__TTF_ATLAS_H;
-    }
-    if (out_version != NULL) {
-        *out_version = st->atlas_version;
-    }
-    return true;
+    sol__ttf_unlock();
+    return ok;
 }
 /* === END sol_ttf.c === */
 
@@ -14909,6 +14912,62 @@ SOL_PRIVATE void sol__draw_glyph_styled(sol_surface_t *surf, sol_cmd_list_t *cmd
         }
     }
 
+    if (cmds != NULL) {
+        for (r = 0; r < h_sc; ++r) {
+            int32_t py = gy + r;
+            int32_t shear_x = is_italic ? ((h_sc - 1 - r) / 4) : 0;
+            int32_t span_start = -1;
+            uint32_t span_color = 0u;
+            int32_t c;
+
+            for (c = 0; c < w_draw; ++c) {
+                uint8_t cov = sol__sample_glyph_cov(g, c, r, scale);
+                uint32_t sa = 0u;
+                uint32_t final_col = 0u;
+
+                if (is_bold && c > 0) {
+                    uint8_t cov_l = sol__sample_glyph_cov(g, c - 1, r, scale);
+                    if (cov_l > cov) {
+                        cov = cov_l;
+                    }
+                }
+                if (cov > 0u) {
+                    int32_t px = gx + c + shear_x;
+                    sol_color_t col = sol__eval_text_color(style, px, py, grad_x0, grad_w, grad_y0,
+                                                           grad_h, override_color);
+                    sa = sol__div255((uint32_t)SOL_COLOR_A(col) * (uint32_t)cov);
+                    if (sa > 0u) {
+                        final_col = (col & 0x00FFFFFFu) | (sa << 24);
+                    }
+                }
+
+                if (sa > 0u) {
+                    int32_t cur_px = gx + c + shear_x;
+                    if (span_start < 0) {
+                        span_start = cur_px;
+                        span_color = final_col;
+                    } else if (final_col != span_color) {
+                        sol_cmd_fill_rect(cmds, SOL_RECT(span_start, py, cur_px - span_start, 1),
+                                          span_color);
+                        span_start = cur_px;
+                        span_color = final_col;
+                    }
+                } else if (span_start >= 0) {
+                    int32_t cur_px = gx + c + shear_x;
+                    sol_cmd_fill_rect(cmds, SOL_RECT(span_start, py, cur_px - span_start, 1),
+                                      span_color);
+                    span_start = -1;
+                }
+            }
+            if (span_start >= 0) {
+                int32_t cur_px = gx + w_draw + shear_x;
+                sol_cmd_fill_rect(cmds, SOL_RECT(span_start, py, cur_px - span_start, 1),
+                                  span_color);
+            }
+        }
+        return;
+    }
+
     for (r = 0; r < h_sc; ++r) {
         int32_t py = gy + r;
         int32_t shear_x = is_italic ? ((h_sc - 1 - r) / 4) : 0;
@@ -14934,20 +14993,12 @@ SOL_PRIVATE void sol__draw_glyph_styled(sol_surface_t *surf, sol_cmd_list_t *cmd
             }
 
             px = gx + c + shear_x;
+            if (px < surf->clip.x || px >= surf->clip.x + surf->clip.w) {
+                continue;
+            }
             col = sol__eval_text_color(style, px, py, grad_x0, grad_w, grad_y0, grad_h,
                                        override_color);
-            if (cmds != NULL) {
-                uint32_t sa = sol__div255((uint32_t)SOL_COLOR_A(col) * (uint32_t)cov);
-                if (sa > 0u) {
-                    sol_cmd_fill_rect(cmds, SOL_RECT(px, py, 1, 1),
-                                      (col & 0x00FFFFFFu) | (sa << 24));
-                }
-            } else if (surf != NULL) {
-                if (px < surf->clip.x || px >= surf->clip.x + surf->clip.w) {
-                    continue;
-                }
-                sol__plot_cov(surf, px, py, col, cov);
-            }
+            sol__plot_cov(surf, px, py, col, cov);
         }
     }
 }
