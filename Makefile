@@ -146,6 +146,7 @@ ALL_FMT_FILES := $(wildcard $(INC_DIR)/*.h $(SRC_DIR)/*.c $(SRC_DIR)/*.h \
                  $(BACKEND_DIR)/*.c $(BACKEND_DIR)/*.h \
                  $(BACKEND_DIR)/linux/*.c $(BACKEND_DIR)/linux/*.h \
                  $(BACKEND_DIR)/macos/*.h \
+                 $(BACKEND_DIR)/android/*.c $(BACKEND_DIR)/android/*.h \
                  $(BACKEND_DIR)/gpu/*.c $(BACKEND_DIR)/gpu/*.h \
                  $(TEST_DIR)/gpu/*.c $(TOOLS_DIR)/*.c $(TEST_DIR)/*.c $(TEST_DIR)/*.h \
                  $(TEST_DIR)/fuzz/*.c $(EX_DIR)/*.c $(BENCH_DIR)/*.c)
@@ -759,6 +760,36 @@ sandbox-fbdev: $(STATIC_LIB)
 		$(EX_DIR)/sandbox.c $(BACKEND_DIR)/linux/sol_backend_fbdev.c $(STATIC_LIB) \
 		-lm -o $(BIN_DIR)/sandbox_fbdev
 	$(Q)$(BIN_DIR)/sandbox_fbdev
+
+ANDROID_NDK   ?=
+ANDROID_API   ?= 24
+ANDROID_ARCH  ?= aarch64-linux-android
+
+.PHONY: check-backends-android
+
+check-backends-android: $(STATIC_LIB)
+	$(Q)$(call MKDIR_P,$(BUILD_ROOT)/android)
+	$(call LOG,CC-ANDR,sol_backend_android.c + sol_gpu_egl.c + sol_gpu_gl.c (GLES 3.0))
+	$(Q)$(ANDROID_NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/$(ANDROID_ARCH)$(ANDROID_API)-clang \
+		$(CSTD) $(WARN_FLAGS) -O2 -fPIC -DSOL_USE_GLES3 -I$(INC_DIR) -I$(BACKEND_DIR) -I$(GPU_DIR) \
+		-isystem $(ANDROID_NDK)/sources/android/native_app_glue \
+		-c $(BACKEND_DIR)/android/sol_backend_android.c -o $(BUILD_ROOT)/android/android.o
+	$(Q)$(ANDROID_NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/$(ANDROID_ARCH)$(ANDROID_API)-clang \
+		$(CSTD) $(WARN_FLAGS) -O2 -fPIC -DSOL_USE_GLES3 -I$(INC_DIR) -I$(BACKEND_DIR) -I$(GPU_DIR) \
+		-c $(GPU_DIR)/sol_gpu.c -o $(BUILD_ROOT)/android/sol_gpu.o
+	$(Q)$(ANDROID_NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/$(ANDROID_ARCH)$(ANDROID_API)-clang \
+		$(CSTD) $(WARN_FLAGS) -O2 -fPIC -DSOL_USE_GLES3 -I$(INC_DIR) -I$(BACKEND_DIR) -I$(GPU_DIR) \
+		-c $(GPU_DIR)/sol_gpu_gl.c -o $(BUILD_ROOT)/android/sol_gpu_gl.o
+	$(Q)$(ANDROID_NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/$(ANDROID_ARCH)$(ANDROID_API)-clang \
+		$(CSTD) $(WARN_FLAGS) -O2 -fPIC -DSOL_USE_GLES3 -I$(INC_DIR) -I$(BACKEND_DIR) -I$(GPU_DIR) \
+		-c $(GPU_DIR)/sol_gpu_egl.c -o $(BUILD_ROOT)/android/sol_gpu_egl.o
+	$(call LOG,LD-ANDR,libsolsticesfg_android.so)
+	$(Q)$(ANDROID_NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/$(ANDROID_ARCH)$(ANDROID_API)-clang \
+		-shared -Wl,--no-undefined $(BUILD_ROOT)/android/android.o \
+		$(BUILD_ROOT)/android/sol_gpu.o $(BUILD_ROOT)/android/sol_gpu_gl.o \
+		$(BUILD_ROOT)/android/sol_gpu_egl.o $(STATIC_LIB) \
+		-landroid -lEGL -lGLESv3 -llog -lm -o $(BUILD_ROOT)/android/libsolsticesfg_android.so
+	$(call LOG,PASS,Android NDK backend + EGL + GLES 3.0 built and linked!)
 
 # Include auto-generated header dependency files
 -include $(LIB_DEPS)

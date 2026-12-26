@@ -3,8 +3,16 @@
  * SPDX-License-Identifier: Zlib OR MIT
  */
 
-#define GL_GLEXT_PROTOTYPES
-#include <GL/glcorearb.h>
+#if defined(__ANDROID__) && !defined(SOL_USE_GLES3)
+    #define SOL_USE_GLES3 1
+#endif
+
+#ifdef SOL_USE_GLES3
+    #include <GLES3/gl3.h>
+#else
+    #define GL_GLEXT_PROTOTYPES
+    #include <GL/glcorearb.h>
+#endif
 #include <math.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -69,10 +77,11 @@ static GLuint sol__gl_compile(GLenum type, GLsizei count, const char *const *sou
 }
 
 static GLuint sol__gl_program(void) {
-    const char *fragment_source[] = {sol__gl_fragment_common, sol__gl_fragment_image,
-                                     sol__gl_fragment_draw};
-    GLuint vert = sol__gl_compile(GL_VERTEX_SHADER, 1, &sol__gl_vertex);
-    GLuint frag = sol__gl_compile(GL_FRAGMENT_SHADER, 3, fragment_source);
+    const char *vertex_source[] = {sol__gl_shader_header, sol__gl_vertex};
+    const char *fragment_source[] = {sol__gl_shader_header, sol__gl_fragment_common,
+                                     sol__gl_fragment_image, sol__gl_fragment_draw};
+    GLuint vert = sol__gl_compile(GL_VERTEX_SHADER, 2, vertex_source);
+    GLuint frag = sol__gl_compile(GL_FRAGMENT_SHADER, 4, fragment_source);
     GLuint program = 0;
     if (vert != 0 && frag != 0) {
         program = glCreateProgram();
@@ -126,9 +135,15 @@ sol_gpu_gl_t *sol_gpu_gl_create(void) {
     }
     glGetIntegerv(GL_MAJOR_VERSION, &major);
     glGetIntegerv(GL_MINOR_VERSION, &minor);
+#ifdef SOL_USE_GLES3
+    if (major < 3) {
+        return NULL;
+    }
+#else
     if (major < 3 || (major == 3 && minor < 3)) {
         return NULL;
     }
+#endif
     gl = calloc(1, sizeof(*gl));
     if (gl == NULL) {
         return NULL;
@@ -139,8 +154,13 @@ sol_gpu_gl_t *sol_gpu_gl_create(void) {
         return NULL;
     }
 
+    "OpenGL #ifdef SOL_USE_GLES3
+        snprintf(gl->adapter, sizeof(gl->adapter), "OpenGL ES %d.%d / %s", major, minor,
+                 (const char *)renderer);
+#else
     snprintf(gl->adapter, sizeof(gl->adapter), "OpenGL %d.%d / %s", major, minor,
              (const char *)renderer);
+#endif % d.% d / % s "
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &gl->max_texture);
     glUseProgram(gl->program);
     gl->size_uniform = glGetUniformLocation(gl->program, "u_size");
@@ -276,8 +296,13 @@ static GLuint sol__gl_upload(sol_gpu_gl_t *gl, const sol_cmd_t *cmd) {
     int32_t w = mask ? cmd->mask_w : src->width;
     int32_t h = mask ? cmd->mask_h : src->height;
     int32_t stride = mask ? cmd->mask_stride : src->stride;
+#ifdef SOL_USE_GLES3
+    GLenum format = mask ? GL_RED : GL_RGBA;
+    GLenum type = GL_UNSIGNED_BYTE;
+#else
     GLenum format = mask ? GL_RED : GL_BGRA;
     GLenum type = mask ? GL_UNSIGNED_BYTE : GL_UNSIGNED_INT_8_8_8_8_REV;
+#endif
     sol_gl_texture_t *slot;
     unsigned i;
 
@@ -306,6 +331,10 @@ static GLuint sol__gl_upload(sol_gpu_gl_t *gl, const sol_cmd_t *cmd) {
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, format, type, pixels);
     } else {
         glTexImage2D(GL_TEXTURE_2D, 0, mask ? GL_R8 : GL_RGBA8, w, h, 0, format, type, pixels);
+#ifdef SOL_USE_GLES3
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_R, mask ? GL_RED : GL_BLUE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_B, mask ? GL_BLUE : GL_RED);
+#endif
     }
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     if (glGetError() != GL_NO_ERROR) {

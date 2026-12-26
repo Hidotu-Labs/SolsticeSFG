@@ -6,8 +6,20 @@
 #ifndef SOL_GPU_GL_SHADERS_H
 #define SOL_GPU_GL_SHADERS_H
 
+#if defined(__ANDROID__) && !defined(SOL_USE_GLES3)
+    #define SOL_USE_GLES3 1
+#endif
+
+#ifdef SOL_USE_GLES3
+static const char *const sol__gl_shader_header = "#version 300 es\n"
+                                                 "precision highp float;\n"
+                                                 "precision highp int;\n"
+                                                 "precision highp sampler2D;\n";
+#else
+static const char *const sol__gl_shader_header = "#version 330 core\n";
+#endif
+
 static const char *const sol__gl_vertex =
-    "#version 330 core\n"
     "layout(location=0) in vec4 a_rect;\n"
     "layout(location=1) in vec4 a_shape;\n"
     "layout(location=2) in vec4 a_radii;\n"
@@ -29,7 +41,6 @@ static const char *const sol__gl_vertex =
     "}\n";
 
 static const char *const sol__gl_fragment_common =
-    "#version 330 core\n"
     "uniform vec2 u_size;\n"
     "uniform sampler2D u_image, u_background;\n"
     "uniform int u_blend;\n"
