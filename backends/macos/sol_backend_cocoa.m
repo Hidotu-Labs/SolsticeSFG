@@ -990,11 +990,43 @@ bool sol_backend_get_cursor_screen_pos(int32_t *out_x, int32_t *out_y) {
     }
 }
 
-bool sol_backend_capture_screen(sol_surface_t *dst_surf,
-                                sol_rect_t screen_rect) {
-    (void)dst_surf;
-    (void)screen_rect;
-    return false;
+bool sol_backend_capture_screen(sol_surface_t *dst_surf, sol_rect_t screen_rect) {
+    if (dst_surf == NULL || dst_surf->pixels == NULL || screen_rect.w <= 0 || screen_rect.h <= 0) {
+        return false;
+    }
+    @autoreleasepool {
+        CGRect cg_rect = CGRectMake((CGFloat)screen_rect.x, (CGFloat)screen_rect.y,
+                                    (CGFloat)screen_rect.w, (CGFloat)screen_rect.h);
+        CGImageRef img = CGWindowListCreateImage(cg_rect, kCGWindowListOptionOnScreenOnly,
+                                                kCGNullWindowID, kCGWindowImageDefault);
+        CGColorSpaceRef cs;
+        CGContextRef ctx;
+        int32_t w;
+        int32_t h;
+        int32_t copy_w;
+        int32_t copy_h;
+
+        if (img == NULL) {
+            return false;
+        }
+        w = (int32_t)CGImageGetWidth(img);
+        h = (int32_t)CGImageGetHeight(img);
+        copy_w = (w < dst_surf->width) ? w : dst_surf->width;
+        copy_h = (h < dst_surf->height) ? h : dst_surf->height;
+
+        cs = CGColorSpaceCreateDeviceRGB();
+        ctx = CGBitmapContextCreate(dst_surf->pixels, (size_t)dst_surf->width,
+                                    (size_t)dst_surf->height, 8u, (size_t)dst_surf->stride * 4u, cs,
+                                    (CGBitmapInfo)(kCGBitmapByteOrder32Little |
+                                                   kCGImageAlphaPremultipliedFirst));
+        if (ctx != NULL) {
+            CGContextDrawImage(ctx, CGRectMake(0.0, 0.0, (CGFloat)copy_w, (CGFloat)copy_h), img);
+            CGContextRelease(ctx);
+        }
+        CGColorSpaceRelease(cs);
+        CGImageRelease(img);
+        return ctx != NULL;
+    }
 }
 
 uint64_t sol_time_ns(void) {

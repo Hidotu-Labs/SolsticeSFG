@@ -18,6 +18,7 @@
 #include "sol_linux_evdev.h"
 
 #define SOL__FB_CLIP_CAP 1024
+static sol_window_t *g_fbdev_active_win = NULL;
 
 struct sol_window {
     int fb_fd;
@@ -35,6 +36,7 @@ struct sol_window {
     void *paint_user;
     char clipboard[SOL__FB_CLIP_CAP];
     size_t clipboard_len;
+    bool fullscreen;
 };
 
 static sol_pixel_format_t sol__fb_detect_fmt(const struct fb_var_screeninfo *vinfo) {
@@ -120,6 +122,7 @@ sol_window_t *sol_window_create_ex(const sol_window_desc_t *desc) {
     }
 
     sol_evdev_init(&win->evdev, w, h);
+    g_fbdev_active_win = win;
     return win;
 }
 
@@ -133,6 +136,9 @@ sol_window_t *sol_window_create(const char *title, int32_t width, int32_t height
 }
 
 void sol_window_destroy(sol_window_t *win) {
+    if (win == g_fbdev_active_win) {
+        g_fbdev_active_win = NULL;
+    }
     if (win == NULL) {
         return;
     }
@@ -333,26 +339,39 @@ int32_t sol_backend_get_display_count(void) {
 
 bool sol_backend_get_display_bounds(int32_t index, sol_rect_t *out_bounds,
                                     sol_rect_t *out_work_area) {
-    (void)index;
-    (void)out_bounds;
-    (void)out_work_area;
-    return false;
+    sol_rect_t r;
+    if (index != 0 || g_fbdev_active_win == NULL) {
+        return false;
+    }
+    r = SOL_RECT(0, 0, g_fbdev_active_win->surface.width, g_fbdev_active_win->surface.height);
+    if (out_bounds != NULL) {
+        *out_bounds = r;
+    }
+    if (out_work_area != NULL) {
+        *out_work_area = r;
+    }
+    return true;
 }
 
 bool sol_backend_get_cursor_screen_pos(int32_t *out_x, int32_t *out_y) {
+    if (g_fbdev_active_win == NULL) {
+        return false;
+    }
     if (out_x != NULL) {
-        *out_x = 0;
+        *out_x = g_fbdev_active_win->evdev.mouse_x;
     }
     if (out_y != NULL) {
-        *out_y = 0;
+        *out_y = g_fbdev_active_win->evdev.mouse_y;
     }
-    return false;
+    return true;
 }
 
 bool sol_backend_capture_screen(sol_surface_t *dst_surf, sol_rect_t screen_rect) {
-    (void)dst_surf;
-    (void)screen_rect;
-    return false;
+    if (g_fbdev_active_win == NULL || dst_surf == NULL || dst_surf->pixels == NULL) {
+        return false;
+    }
+    sol_blit_rect(dst_surf, 0, 0, &g_fbdev_active_win->surface, screen_rect, SOL_BLEND_NONE);
+    return true;
 }
 
 uint64_t sol_time_ns(void) {

@@ -216,6 +216,7 @@ typedef struct sol_gpu_wgl {
     sol_wgl_tex_slot_t tex_cache[SOL__WGL_TEX_SLOTS];
     uint32_t tex_clock;
     sol_wgl_inst_t *inst_cpu;
+    void *batches;
 } sol_gpu_wgl_t;
 
 static const char *const k_wgl_vs =
@@ -646,6 +647,7 @@ static void sol__wgl_destroy(sol_gpu_t *base) {
     if (gpu->hdc != NULL && gpu->hwnd != NULL) {
         ReleaseDC(gpu->hwnd, gpu->hdc);
     }
+    free(gpu->batches);
     free(gpu->inst_cpu);
     free(gpu);
 }
@@ -664,7 +666,7 @@ typedef struct sol__wgl_batch {
 static bool sol__wgl_exec(sol_gpu_t *base, const sol_cmd_list_t *cmds, int32_t width,
                           int32_t height) {
     sol_gpu_wgl_t *gpu = (sol_gpu_wgl_t *)base;
-    sol__wgl_batch_t batches[2048];
+    sol__wgl_batch_t *batches = (sol__wgl_batch_t *)gpu->batches;
     size_t n_batches = 0u;
     size_t n_inst = 0u;
     size_t i;
@@ -1020,8 +1022,9 @@ sol_gpu_t *sol_gpu_create_gl(sol_window_t *win) {
     gpu->base.vtbl = &k_wgl_vtbl;
     gpu->last_vsync = true;
     gpu->inst_cpu = (sol_wgl_inst_t *)calloc(SOL__WGL_MAX_INST, sizeof(sol_wgl_inst_t));
-    if (gpu->inst_cpu == NULL) {
-        free(gpu);
+    gpu->batches = calloc(2048u, sizeof(sol__wgl_batch_t));
+    if (gpu->inst_cpu == NULL || gpu->batches == NULL) {
+        sol__wgl_destroy(&gpu->base);
         return NULL;
     }
 

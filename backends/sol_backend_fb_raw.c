@@ -13,6 +13,7 @@
 
 #define SOL__RAW_EV_CAP 128
 #define SOL__RAW_CLIP_CAP 512
+static sol_window_t *g_raw_active_win = NULL;
 
 struct sol_window {
     uint8_t *hw_fb;
@@ -77,6 +78,7 @@ sol_window_t *sol_raw_fb_attach(void *storage, size_t storage_size, void *hw_fb,
     if (sol_surface_init(&win->surface, back_pixels, width, height, width) != SOL_OK) {
         return NULL;
     }
+    g_raw_active_win = win;
     return win;
 }
 
@@ -112,13 +114,16 @@ sol_window_t *sol_window_create_ex(const sol_window_desc_t *desc) {
 }
 
 void sol_window_destroy(sol_window_t *win) {
+    if (win != NULL) {
+        if (win == g_raw_active_win) {
+            g_raw_active_win = NULL;
+        }
 #ifndef SOL_FREESTANDING
-    if (win != NULL && win->owns_storage) {
-        free(win);
-    }
-#else
-    (void)win;
+        if (win->owns_storage) {
+            free(win);
+        }
 #endif
+    }
 }
 
 void sol_window_set_title(sol_window_t *win, const char *title) {
@@ -306,28 +311,40 @@ int32_t sol_backend_get_display_count(void) {
 
 bool sol_backend_get_display_bounds(int32_t index, sol_rect_t *out_bounds,
                                     sol_rect_t *out_work_area) {
-    (void)index;
-    (void)out_bounds;
-    (void)out_work_area;
-    return false;
+    sol_rect_t r;
+    if (index != 0 || g_raw_active_win == NULL) {
+        return false;
+    }
+    r = SOL_RECT(0, 0, g_raw_active_win->surface.width, g_raw_active_win->surface.height);
+    if (out_bounds != NULL) {
+        *out_bounds = r;
+    }
+    if (out_work_area != NULL) {
+        *out_work_area = r;
+    }
+    return true;
 }
 
 bool sol_backend_get_cursor_screen_pos(int32_t *out_x, int32_t *out_y) {
+    if (g_raw_active_win == NULL) {
+        return false;
+    }
     if (out_x != NULL) {
-        *out_x = 0;
+        *out_x = g_raw_active_win->cursor_x;
     }
     if (out_y != NULL) {
-        *out_y = 0;
+        *out_y = g_raw_active_win->cursor_y;
     }
-    return false;
+    return true;
 }
 
 bool sol_backend_capture_screen(sol_surface_t *dst_surf, sol_rect_t screen_rect) {
-    (void)dst_surf;
-    (void)screen_rect;
-    return false;
+    if (g_raw_active_win == NULL || dst_surf == NULL || dst_surf->pixels == NULL) {
+        return false;
+    }
+    sol_blit_rect(dst_surf, 0, 0, &g_raw_active_win->surface, screen_rect, SOL_BLEND_NONE);
+    return true;
 }
-
 uint64_t sol_time_ns(void) {
     return (g_raw_time_ns_fn != NULL) ? g_raw_time_ns_fn() : 0u;
 }
