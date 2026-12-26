@@ -300,6 +300,62 @@ SOL_PRIVATE void sol__draw_glyph_styled(sol_surface_t *surf, sol_cmd_list_t *cmd
         }
     }
 
+    if (cmds != NULL) {
+        for (r = 0; r < h_sc; ++r) {
+            int32_t py = gy + r;
+            int32_t shear_x = is_italic ? ((h_sc - 1 - r) / 4) : 0;
+            int32_t span_start = -1;
+            uint32_t span_color = 0u;
+            int32_t c;
+
+            for (c = 0; c < w_draw; ++c) {
+                uint8_t cov = sol__sample_glyph_cov(g, c, r, scale);
+                uint32_t sa = 0u;
+                uint32_t final_col = 0u;
+
+                if (is_bold && c > 0) {
+                    uint8_t cov_l = sol__sample_glyph_cov(g, c - 1, r, scale);
+                    if (cov_l > cov) {
+                        cov = cov_l;
+                    }
+                }
+                if (cov > 0u) {
+                    int32_t px = gx + c + shear_x;
+                    sol_color_t col = sol__eval_text_color(style, px, py, grad_x0, grad_w, grad_y0,
+                                                           grad_h, override_color);
+                    sa = sol__div255((uint32_t)SOL_COLOR_A(col) * (uint32_t)cov);
+                    if (sa > 0u) {
+                        final_col = (col & 0x00FFFFFFu) | (sa << 24);
+                    }
+                }
+
+                if (sa > 0u) {
+                    int32_t cur_px = gx + c + shear_x;
+                    if (span_start < 0) {
+                        span_start = cur_px;
+                        span_color = final_col;
+                    } else if (final_col != span_color) {
+                        sol_cmd_fill_rect(cmds, SOL_RECT(span_start, py, cur_px - span_start, 1),
+                                          span_color);
+                        span_start = cur_px;
+                        span_color = final_col;
+                    }
+                } else if (span_start >= 0) {
+                    int32_t cur_px = gx + c + shear_x;
+                    sol_cmd_fill_rect(cmds, SOL_RECT(span_start, py, cur_px - span_start, 1),
+                                      span_color);
+                    span_start = -1;
+                }
+            }
+            if (span_start >= 0) {
+                int32_t cur_px = gx + w_draw + shear_x;
+                sol_cmd_fill_rect(cmds, SOL_RECT(span_start, py, cur_px - span_start, 1),
+                                  span_color);
+            }
+        }
+        return;
+    }
+
     for (r = 0; r < h_sc; ++r) {
         int32_t py = gy + r;
         int32_t shear_x = is_italic ? ((h_sc - 1 - r) / 4) : 0;
@@ -325,20 +381,12 @@ SOL_PRIVATE void sol__draw_glyph_styled(sol_surface_t *surf, sol_cmd_list_t *cmd
             }
 
             px = gx + c + shear_x;
+            if (px < surf->clip.x || px >= surf->clip.x + surf->clip.w) {
+                continue;
+            }
             col = sol__eval_text_color(style, px, py, grad_x0, grad_w, grad_y0, grad_h,
                                        override_color);
-            if (cmds != NULL) {
-                uint32_t sa = sol__div255((uint32_t)SOL_COLOR_A(col) * (uint32_t)cov);
-                if (sa > 0u) {
-                    sol_cmd_fill_rect(cmds, SOL_RECT(px, py, 1, 1),
-                                      (col & 0x00FFFFFFu) | (sa << 24));
-                }
-            } else if (surf != NULL) {
-                if (px < surf->clip.x || px >= surf->clip.x + surf->clip.w) {
-                    continue;
-                }
-                sol__plot_cov(surf, px, py, col, cov);
-            }
+            sol__plot_cov(surf, px, py, col, cov);
         }
     }
 }

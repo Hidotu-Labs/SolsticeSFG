@@ -200,19 +200,29 @@ static size_t build_test_otf(uint8_t *buf) {
     w16(hmtx + 4, 700u);
 
     TEST_MEMZERO(cmap, sizeof(cmap));
-    w16(cmap + 2, 1u);
-    w16(cmap + 4, 3u);
-    w16(cmap + 6, 1u);
-    w32(cmap + 8, 12u);
-    w16(cmap + 12, 4u);
-    w16(cmap + 14, 32u);
-    w16(cmap + 18, 4u);
-    w16(cmap + 26, 88u); /* 'X' */
-    w16(cmap + 28, 0xFFFFu);
-    w16(cmap + 32, 88u);
-    w16(cmap + 34, 0xFFFFu);
-    w16(cmap + 36, (uint16_t)(int16_t)-87);
-    w16(cmap + 38, 1u);
+    w16(cmap + 0, 0u);  /* version */
+    w16(cmap + 2, 1u);  /* 1 subtable */
+    w16(cmap + 4, 3u);  /* platform 3 */
+    w16(cmap + 6, 1u);  /* encoding 1 */
+    w32(cmap + 8, 12u); /* offset to subtable = 12 */
+
+    /* Subtable format 4 at offset 12 */
+    w16(cmap + 12, 4u);                     /* format 4 */
+    w16(cmap + 14, 32u);                    /* length = 32 */
+    w16(cmap + 16, 0u);                     /* language */
+    w16(cmap + 18, 4u);                     /* segCountX2 = 4 (segCount = 2) */
+    w16(cmap + 20, 4u);                     /* searchRange */
+    w16(cmap + 22, 1u);                     /* entrySelector */
+    w16(cmap + 24, 0u);                     /* rangeShift */
+    w16(cmap + 26, 88u);                    /* endCode[0] = 'X' (88) */
+    w16(cmap + 28, 0xFFFFu);                /* endCode[1] = 0xFFFF */
+    w16(cmap + 30, 0u);                     /* reservedPad */
+    w16(cmap + 32, 88u);                    /* startCode[0] = 88 */
+    w16(cmap + 34, 0xFFFFu);                /* startCode[1] = 0xFFFF */
+    w16(cmap + 36, (uint16_t)(int16_t)-87); /* idDelta[0]: 88 + (-87) = 1 (gid 1) */
+    w16(cmap + 38, 0u);                     /* idDelta[1] */
+    w16(cmap + 40, 0u);                     /* idRangeOffset[0] */
+    w16(cmap + 42, 0u);                     /* idRangeOffset[1] */
 
     /* Build CFF table: header(4) + Name INDEX + Top DICT INDEX + String INDEX + GSubr + CharStrings
      */
@@ -230,12 +240,10 @@ static size_t build_test_otf(uint8_t *buf) {
     cff[cff_len + 5u] = 'X';
     cff_len += 6u;
 
-    /* Top DICT INDEX (1 item: CharStrings offset = <cs_off>, op 17) */
+    /* Top DICT INDEX */
     {
         size_t top_start = cff_len;
         size_t cs_off;
-        /* Leave room: 2(cnt) + 1(offSz) + 2(offs) + 3(dict: 2-byte int + op 17) = 8 bytes */
-        /* String INDEX (empty: 2 bytes) + Global Subr INDEX (empty: 2 bytes) */
         cs_off = top_start + 8u + 4u;
         w16(cff + top_start, 1u);
         cff[top_start + 2u] = 1u;
@@ -245,21 +253,15 @@ static size_t build_test_otf(uint8_t *buf) {
         w16(cff + top_start + 6u, (uint16_t)cs_off);
         cff[top_start + 8u] = 17u; /* CharStrings */
         cff_len = top_start + 9u;
-        /* Fix cs_off since top dict was 9 bytes */
         cs_off = cff_len + 4u;
         w16(cff + top_start + 6u, (uint16_t)cs_off);
-        /* String INDEX empty + Global Subr INDEX empty */
         w16(cff + cff_len, 0u);
         w16(cff + cff_len + 2u, 0u);
         cff_len += 4u;
 
-        /* CharStrings INDEX: 2 items (gid 0: endchar, gid 1: square via rmoveto + hlineto +
-         * vlineto) */
+        /* CharStrings INDEX: 2 items (gid 0: endchar, gid 1: square) */
         {
-            /* gid 1 charstring: 28(100) 28(100) 21(rmoveto) 28(400) 6(hlineto) 28(500) 28(-400)
-             * 7(vlineto)? Easier: 100 100 rmoveto, 400 0 rlineto, 0 500 rlineto, -400 0 rlineto,
-             * endchar */
-            uint8_t cs1[21];
+            uint8_t cs1[20];
             cs1[0] = 28u;
             w16(cs1 + 1, 100u);
             cs1[3] = 28u;
@@ -276,11 +278,11 @@ static size_t build_test_otf(uint8_t *buf) {
             cs1[18] = 6u;  /* hlineto */
             cs1[19] = 14u; /* endchar */
 
-            w16(cff + cff_len, 2u);
-            cff[cff_len + 2u] = 1u;
-            cff[cff_len + 3u] = 1u;
-            cff[cff_len + 4u] = 2u;  /* gid 0 = 1 byte */
-            cff[cff_len + 5u] = 22u; /* gid 1 = 20 bytes */
+            w16(cff + cff_len, 2u);  /* count = 2 */
+            cff[cff_len + 2u] = 1u;  /* off_size = 1 */
+            cff[cff_len + 3u] = 1u;  /* offset[0] = 1 */
+            cff[cff_len + 4u] = 2u;  /* offset[1] = 2 (gid 0 length = 1) */
+            cff[cff_len + 5u] = 22u; /* offset[2] = 22 (gid 1 length = 20) */
             cff[cff_len + 6u] = 14u; /* gid 0: endchar */
             {
                 size_t k;
@@ -328,7 +330,7 @@ static size_t build_test_otf(uint8_t *buf) {
 }
 
 static void test_ttf_simple_compound_kerning_and_scaling(void) {
-    static uint8_t arena_mem[1024u * 1024u];
+    static uint8_t arena_mem[2 * 1024 * 1024];
     sol_arena_t arena;
     uint8_t ttf_buf[512];
     size_t ttf_sz;
@@ -369,7 +371,7 @@ static void test_ttf_simple_compound_kerning_and_scaling(void) {
 }
 
 static void test_otf_cff_loading(void) {
-    static uint8_t arena_mem[1024u * 1024u];
+    static uint8_t arena_mem[2 * 1024u * 1024u];
     sol_arena_t arena;
     uint8_t otf_buf[512];
     size_t otf_sz;

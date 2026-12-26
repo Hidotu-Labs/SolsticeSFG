@@ -5,13 +5,13 @@
  * ============================================================================ */
 
 #ifndef SOL_TTF_ATLAS_W
-    #define SOL_TTF_ATLAS_W 512
+    #define SOL_TTF_ATLAS_W 1024
 #endif
 #ifndef SOL_TTF_ATLAS_H
-    #define SOL_TTF_ATLAS_H 512
+    #define SOL_TTF_ATLAS_H 1024
 #endif
 #ifndef SOL_TTF_CACHE_SLOTS
-    #define SOL_TTF_CACHE_SLOTS 256
+    #define SOL_TTF_CACHE_SLOTS 1024
 #endif
 #define SOL__TTF_ATLAS_W SOL_TTF_ATLAS_W
 #define SOL__TTF_ATLAS_H SOL_TTF_ATLAS_H
@@ -787,16 +787,16 @@ SOL_PRIVATE bool sol__ttf_load_glyf(sol__ttf_state_t *st, uint16_t gid, int32_t 
         uint16_t last_pt;
         uint16_t n_pts;
         uint16_t instr_len;
-        uint8_t flags_buf[512];
-        int16_t xs_buf[512];
-        int16_t ys_buf[512];
+        uint8_t flags_buf[2048];
+        int16_t xs_buf[2048];
+        int16_t ys_buf[2048];
         uint16_t i;
 
         if (pos + (size_t)nc * 2u + 2u > glen) {
             return false;
         }
         last_pt = sol__ttf_u16(g + pos + (size_t)(nc - 1u) * 2u);
-        if (last_pt >= 512u) {
+        if (last_pt >= 2048u) {
             return false;
         }
         n_pts = (uint16_t)(last_pt + 1u);

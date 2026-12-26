@@ -89,6 +89,7 @@ struct sol_window {
     sol_paint_fn paint_cb;
     void *paint_user;
     bool mapped;
+    bool fullscreen;
 };
 
 static uint32_t sol__x11_mods(unsigned int state) {
@@ -563,13 +564,13 @@ void sol_window_restore(sol_window_t *win) {
 void sol_window_set_fullscreen(sol_window_t *win, bool fullscreen) {
     if (win != NULL && win->dpy != NULL) {
         Atom fs = XInternAtom(win->dpy, "_NET_WM_STATE_FULLSCREEN", False);
+        win->fullscreen = fullscreen;
         sol__x11_send_wm_state(win, fullscreen ? 1 : 0, fs, None);
     }
 }
 
 bool sol_window_is_fullscreen(const sol_window_t *win) {
-    (void)win;
-    return false;
+    return (win != NULL) ? win->fullscreen : false;
 }
 
 void sol_window_set_topmost(sol_window_t *win, bool topmost) {

@@ -1,4 +1,4 @@
-# SolsticeSFG API Reference (v1.1.0)
+# SolsticeSFG API Reference (v1.2.0)
 
 ## 1. Conventions & Core Types
 

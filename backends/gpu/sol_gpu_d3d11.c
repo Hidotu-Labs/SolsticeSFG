@@ -95,6 +95,7 @@ typedef struct sol_gpu_d3d11 {
     uint32_t tex_clock;
 
     sol_gpu_inst_t *inst_cpu;
+    void *batches;
 } sol_gpu_d3d11_t;
 
 /* Forward declarations for vtable */
@@ -489,8 +490,9 @@ sol_gpu_t *sol_gpu_create_d3d11(sol_window_t *win) {
     gpu->base.vtbl = &k_d3d11_vtbl;
     gpu->hwnd = hwnd;
     gpu->inst_cpu = (sol_gpu_inst_t *)calloc(SOL__GPU_MAX_INST, sizeof(sol_gpu_inst_t));
-    if (gpu->inst_cpu == NULL) {
-        free(gpu);
+    gpu->batches = calloc(2048u, sizeof(sol__gpu_batch_t));
+    if (gpu->inst_cpu == NULL || gpu->batches == NULL) {
+        sol__d3d11_destroy(&gpu->base);
         FreeLibrary(d3dcomp);
         return NULL;
     }
@@ -719,6 +721,7 @@ static void sol__d3d11_destroy(sol_gpu_t *base) {
     if (gpu->dev != NULL) {
         ID3D11Device_Release(gpu->dev);
     }
+    free(gpu->batches);
     free(gpu->inst_cpu);
     free(gpu);
 }
@@ -756,7 +759,7 @@ static void sol__gpu_set_scissor(sol_gpu_d3d11_t *gpu, sol_rect_t clip) {
 static bool sol__d3d11_exec(sol_gpu_t *base, const sol_cmd_list_t *cmds, int32_t width,
                             int32_t height) {
     sol_gpu_d3d11_t *gpu = (sol_gpu_d3d11_t *)base;
-    sol__gpu_batch_t batches[2048];
+    sol__gpu_batch_t *batches = (sol__gpu_batch_t *)gpu->batches;
     size_t n_batches = 0u;
     size_t n_inst = 0u;
     size_t i;

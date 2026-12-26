@@ -80,6 +80,7 @@ typedef struct sol_gpu_metal {
     sol_mtl_tex_slot_t tex_cache[SOL__MTL_TEX_SLOTS];
     uint32_t tex_clock;
     sol_mtl_inst_t *inst_cpu;
+    void *batches;
     bool frame_ready;
 } sol_gpu_metal_t;
 
@@ -361,6 +362,7 @@ static void sol__mtl_destroy(sol_gpu_t *base) {
                 [gpu->pso_uber release];
         #endif
     }
+    free(gpu->batches);
     free(gpu->inst_cpu);
     free(gpu);
 }
@@ -390,7 +392,7 @@ static void sol__mtl_set_scissor(id<MTLRenderCommandEncoder> enc, const sol_gpu_
 static bool sol__mtl_exec(sol_gpu_t *base, const sol_cmd_list_t *cmds, int32_t width,
                           int32_t height) {
     sol_gpu_metal_t *gpu = (sol_gpu_metal_t *)base;
-    sol__mtl_batch_t batches[2048];
+    sol__mtl_batch_t *batches = (sol__mtl_batch_t *)gpu->batches;
     size_t n_batches = 0u;
     size_t n_inst = 0u;
     size_t i;
@@ -850,10 +852,12 @@ sol_gpu_t *sol_gpu_create_metal(sol_window_t *win) {
     gpu->queue = queue;
     gpu->layer = layer;
     gpu->inst_cpu = (sol_mtl_inst_t *)calloc(SOL__MTL_MAX_INST, sizeof(sol_mtl_inst_t));
-    if (gpu->inst_cpu == NULL) {
-        free(gpu);
-        return NULL;
-    }
+        gpu->batches = calloc(2048u, sizeof(sol__mtl_batch_t));
+        if (gpu->inst_cpu == NULL || gpu->batches == NULL) {
+            free(gpu->inst_cpu);
+            free(gpu);
+            return NULL;
+        }
 
     @autoreleasepool {
         const char *dname = [[dev name] UTF8String];
