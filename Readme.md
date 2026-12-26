@@ -1,18 +1,19 @@
+
 # SolsticeSFG
 
 [![CI](https://github.com/Hidotu-Labs/SolsticeSFG/actions/workflows/ci.yml/badge.svg)](https://github.com/Hidotu-Labs/SolsticeSFG/actions/workflows/ci.yml)
 
-SolsticeSFG (Solstice Single-File Graphics) is a pure C99 software 2D rasterizer, vector font engine, and tree-based UI toolkit. It compiles with zero mandatory external dependencies and renders directly into caller-provided `ARGB8888` (`uint32_t *`) pixel buffers.
+SolsticeSFG (Solstice Single-File Graphics) is a pure C99 2D graphics library, vector font engine, animation system, and tree-based UI toolkit. It compiles with zero mandatory external dependencies and renders into caller-provided `ARGB8888` (`uint32_t *`) pixel buffers or records into a command stream (`sol_cmd_list_t`) for hardware GPU execution.
 
 The repository is structured for modular development (`include/`, `src/`, `backends/`, `tests/`) and distributed as an automatically generated single-header file (`dist/solsticesfg.h`).
 
 ## Design Constraints
 
-- **Standard:** Strict C99 (`-std=c99 -Wall -Wextra -Werror -pedantic`). Tested on GCC, Clang, and MSVC (`/std:c11 /W4 /WX`).
-- **Freestanding support:** Core rendering and layout compile under `-ffreestanding -nostdlib` (`SOL_FREESTANDING`, `SOL_NO_STDIO`) with overridable allocator/memory macros and pure-C fallbacks.
-- **No hidden global state:** All drawing and UI state operates on explicit context and surface structs (`sol_surface_t`, `sol_ui_ctx_t`, `sol_arena_t`).
-- **Deterministic pixel output:** Fixed-point geometry and integer SDF/scanline coverage. Scalar C99 paths act as the reference baseline for SIMD kernels.
-- **OS isolation:** Core code never includes OS or windowing headers. Platform layers live strictly in `backends/`.
+- **Standard:** Strict C99 (`-std=c99 -Wall -Wextra -Werror -pedantic`). Tested on GCC, Clang, Android NDK Clang, and MSVC (`/std:c11 /W4 /WX`).
+- **Freestanding support:** Core rendering, codecs, animation, and layout compile under `-ffreestanding -nostdlib` (`SOL_FREESTANDING`, `SOL_NO_STDIO`) with overridable allocator/memory macros and pure-C fallbacks.
+- **No hidden global state:** Drawing, animation, and UI state operate on explicit context and surface structs (`sol_surface_t`, `sol_ui_ctx_t`, `sol_arena_t`, `sol_timeline_t`, `sol_spring_t`).
+- **Deterministic pixel output:** Fixed-point geometry and integer SDF/scanline coverage. Scalar C99 paths act as the reference baseline for SIMD kernels and multithreaded dispatch.
+- **OS isolation:** Core code never includes OS or graphics-API headers. Platform and GPU layers live strictly in `backends/`.
 
 ## Quickstart
 
@@ -65,13 +66,19 @@ make shared     # builds libsolsticesfg.so / .dylib / solsticesfg.dll
 | `sol_path.c` | Arena-backed vector paths (`move_to`, `line_to`, `quad_to`, `cubic_to`, `arc_to`), even-odd and non-zero polygon fill, miter/bevel/round strokes |
 | `sol_fx.c` | StackBlur (rectangular and rounded), analytic rounded-box drop shadows, deterministic noise grain |
 | `sol_blit.c` | Clipped blit (overlap-safe self-blit), tinting, alpha mask blit, 9-slice, nearest and premultiplied bilinear scaling, 2x3 affine transforms |
-| `sol_image.c`, `sol_png.c` | Zero-dependency loaders/writers for PNG (RFC 1950/1951 INFLATE, 5 filters, PLTE/tRNS, Adam7), QOI, BMP, TGA, PPM/PGM/PBM |
+| `sol_image.c`, `sol_png.c` | Header-only probe (`sol_image_probe_mem/file`), PNG (RFC 1950/1951 INFLATE, 256-entry CRC32, LZ77/fixed-Huffman DEFLATE encoder), ICO/CUR, QOI, BMP, TGA, PPM/PGM/PBM |
+| `sol_gif.c` | Animated GIF87a/GIF89a decoder and encoder (LZW 9..12-bit, interlacing, disposal modes 0..3, transparency, `NETSCAPE2.0` looping, exact palette + median-cut) |
+| `sol_jpeg.c` | Baseline and progressive (`SOF0`/`SOF1`/`SOF2`) JPEG decoder (integer DCT/IDCT, `DRI`/`RSTn`, 8/16-bit DQT, `APP1` EXIF Orientation 1..8) + baseline 4:4:4 encoder |
+| `sol_video.c` | Video pipeline interface: integer BT.601/BT.709 `I420`/`NV12`/`NV21`/`YUY2` to `ARGB8888` conversion, A/V clock sync (`WAIT`/`PRESENT`/`DROP`), zero-copy GPU texture record |
 | `sol_utf8.c` | Strict UTF-8 decoder/encoder, UTF-16 conversion, codepoint space/break/CJK-width classification |
 | `sol_font.c` | 1bpp raw bitmap tables, PSF1/PSF2 console fonts with Unicode maps, Unifont `.hex`, BDF, fallback chains |
-| `sol_ttf.c` | Pure-C99 TrueType (`.ttf`, `.ttc`) and OpenType CFF (`.otf`) vector rasterizer (`cmap` 0/4/6/12, compound glyphs, `kern`, LRU glyph atlas) |
-| `sol_text.c` | Text measurement, word/char wrapping, alignment, ellipsis truncation, gradients, shadows, outlines, bold/italic/underline/strike, hit-testing |
+| `sol_ttf.c` | Pure-C99 TrueType (`.ttf`, `.ttc`) and OpenType CFF (`.otf`) vector rasterizer (`cmap` 0/4/6/12, compound glyphs, `kern`, configurable LRU glyph atlas) |
+| `sol_text.c` | Text measurement, word/char wrapping, alignment, ellipsis truncation, gradients, shadows, outlines, bold/italic/underline/strike, command recording, hit-testing |
 | `sol_layout.c` | Tree-based Flexbox layout solver (`sol_node_t`), `px`/`%`/`auto`/`grow` sizing, height-for-width measurement, floating nodes |
-| `sol_ui.c` | Retained/hybrid widget tree (`Box`, `Label`, `Button`, `Checkbox`, `Toggle`, `Radio`, `Slider`, `Progress`, `TextInput`, `Scroll`, `Tabs`, `Window`, `Modal`, `Menu`, `Dock`, `Workspaces`, `TrayIcon`, `Canvas`) |
+| `sol_ui.c` | Retained/hybrid widget tree (`Box`, `Label`, `Button`, `Checkbox`, `Toggle`, `Radio`, `Slider`, `Progress`, `TextInput` with horizontal scroll, `Scroll` with draggable thumb, `Tabs`, `Window`, `Modal`, `Menu`, `Dock`, `Workspaces`, `TrayIcon`, `Canvas` with `on_draw`/`on_record`), `sol_ui_record` GPU path |
+| `sol_anim.c` | 16.16 fixed-point animation engine: standard easings, CSS cubic Bezier, custom callbacks, seekable keyframe tracks (`CLAMP`/`WRAP`/`PING_PONG`, `HOLD`), timelines, damped springs, stagger tweens |
+| `sol_cmd.c` | Intermediate 2D render command stream (`sol_cmd_list_t`), software SIMD/MT replay, zero-copy `SOL_CMD_BLIT_GPU_TEX` import |
+| `sol_mt.c` | Thread pool over Win32 `CreateThread` and POSIX `pthread` with band/tile parallel dispatch (no-op under `SOL_FREESTANDING` / `SOL_NO_THREADS`) |
 | `sol_simd.c` | Runtime CPUID dispatch (`AVX2`, `SSE2`, `NEON`) with scalar fallback for fills, spans, blitting, and 32-bit swizzles |
 
 ## Platform Backends (`backends/`)
@@ -80,49 +87,45 @@ Optional windowing, input, clipboard, and presentation drivers share a single in
 
 | Platform | File | Notes | Link Flags |
 | --- | --- | --- | --- |
-| Windows | `backends/sol_backend_win32.c` | DIB `BitBlt`, `WS_EX_LAYERED` per-pixel alpha (`UpdateLayeredWindow`), AppBar docking, hotkeys, window enum, DPI, drop files, UTF-16 clipboard | `-lgdi32 -luser32 -lshell32` |
+| Windows | `backends/sol_backend_win32.c` | DIB `BitBlt`, `WS_EX_LAYERED` per-pixel alpha (`UpdateLayeredWindow`), AppBar docking, hotkeys, window enum, DPI, drop files, UTF-16 clipboard, fractional wheel accumulator | `-lgdi32 -luser32 -lshell32` |
 | Linux / FreeBSD (X11) | `backends/linux/sol_backend_x11.c` | MIT-SHM with `XPutImage` fallback, EWMH/Motif hints, XIM UTF-8 input, X11 clipboard | `-lX11 -lXext` |
 | Linux (Wayland) | `backends/linux/sol_backend_wayland.c` | `wl_shm` + `xdg-shell` double-buffered pools, `wl_seat` input, output scale | `-lwayland-client` |
 | Linux / FreeBSD (KMS/DRM) | `backends/linux/sol_backend_drm.c` | Direct dumb buffers + `drmModePageFlip` with `SetCrtc` fallback + `evdev` mouse/tablet/keyboard | `-ldrm` |
 | Linux (`/dev/fb0`) | `backends/linux/sol_backend_fbdev.c` | Auto-detected pixel layout via `fb_var_screeninfo` + `evdev` input | `-lm` |
 | macOS | `backends/macos/sol_backend_cocoa.m` | Cocoa + Metal (`CAMetalLayer` / `MTLTexture`) with `CGImage` fallback, Retina DPI, drag-and-drop | `-framework Cocoa -framework Metal -framework QuartzCore` |
+| Android NDK | `backends/android/sol_backend_android.c` | `android_native_app_glue` lifecycle, touch-to-mouse, key events, DPI scaling, `ANativeWindow` software fallback | `-landroid -llog` |
 | Bare-Metal / Freestanding | `backends/sol_backend_fb_raw.c` | Attaches to Limine/UEFI GOP/VESA linear framebuffers, SPSC event ringbuffer, zero libc | none |
 
-### OpenGL GPU Rendering
+### GPU Backends (`backends/gpu/`)
 
-Linux/X11 can execute `sol_cmd_list_t` on desktop OpenGL 3.3 or newer through GLX.
-The optional backend accelerates 2D primitives, gradients, shadows, rounded blur,
-image blits, and glyph masks. It uses shader-based antialiasing and blur, so results
-can differ from the software rasterizer. The core and single-header builds retain
-their existing dependency requirements.
+All hardware backends execute the same `sol_cmd_list_t` through `sol_gpu_create(win)` / `sol_gpu_exec` / `sol_gpu_present` (`backends/gpu/sol_gpu.h`), including analytic SDF rounded rects, borders, shadows, rounded blur, gradients, image blits, glyph masks, and zero-copy external texture import (`sol_cmd_blit_gpu_tex`).
 
-Install the X11, Xext, and OpenGL development packages, then run the visual
-benchmark from an X11 or XWayland session with GLX support:
+| API | Files | Platform | Link Flags |
+| --- | --- | --- | --- |
+| Direct3D 11 | `sol_gpu_d3d11.c` | Windows | `-ld3d11 -ldxgi` |
+| OpenGL 3.3 Core (WGL) | `sol_gpu_wgl.c` | Windows | `-lopengl32 -lgdi32` |
+| OpenGL 3.3 Core (GLX) | `sol_gpu_glx.c`, `sol_gpu_gl.c` | Linux / FreeBSD (X11) | `-lX11 -lXext -lGL` |
+| OpenGL ES 3.0 (EGL) | `sol_gpu_egl.c`, `sol_gpu_gl.c` | Android NDK | `-lEGL -lGLESv3 -landroid` |
+| Metal | `sol_gpu_metal.m` | macOS | `-framework Cocoa -framework Metal -framework QuartzCore` |
 
 ```sh
 make MODE=release visual-bench-gpu
-make test-opengl  # optional headless test with EGL and Mesa software rendering
+make test-opengl  # headless Linux test using EGL and Mesa software rendering
 ```
 
-Press **G** to switch between OpenGL and software rendering. If GLX initialization
-fails, the benchmark starts in software mode. On Windows the same benchmark target
-uses Direct3D 11.
-
-To embed the X11 GPU backend, compile `sol_backend_x11.c`, `sol_gpu_glx.c`, and
-`sol_gpu_gl.c` alongside the core library and link with `-lX11 -lXext -lGL`.
-Create the window normally, call `sol_gpu_create(win)` from `backends/gpu/sol_gpu.h`,
-then use `sol_gpu_exec(gpu, &commands, width, height)` followed by
-`sol_gpu_present(gpu, vsync)` on success. Use the window thread for these calls and
-destroy the GPU executor before destroying its window.
+Press **G** in `visual-bench-gpu` to toggle between GPU and CPU rendering.
 
 ## Compile-Time Configuration
 
 Define these before including `solsticesfg.h` (or pass via `-D`):
 
 - `SOL_FREESTANDING`: Disables `stdlib.h` / `string.h` / `stdio.h` and enables internal pure-C99 memory fallbacks (`sol__memcpy`, `sol__memset`, `sol__memmove`, `sol__memcmp`). Allocator macros (`SOL_MALLOC`, `SOL_REALLOC`, `SOL_FREE`) can be overridden independently.
-- `SOL_NO_STDIO`: Compiles out file-path helpers (`sol_image_load_file`, `sol_image_save_file`, `sol_font_load_*_file`) while keeping all in-memory APIs enabled.
+- `SOL_NO_STDIO`: Compiles out file-path helpers (`sol_image_*_file`, `sol_font_load_*_file`) while keeping all in-memory APIs enabled.
 - `SOL_NO_SIMD`: Forces the scalar C99 code paths and omits SIMD intrinsics headers.
+- `SOL_NO_THREADS`: Disables Win32/POSIX thread pool creation in `sol_mt.c` (executes `sol_mt_parallel_for` inline on the calling thread).
 - `SOL_BUILD_SHARED`: Exports `SOL_API` symbols for `.dll` / `.so` / `.dylib` builds.
+- `SOL_TTF_ATLAS_W`, `SOL_TTF_ATLAS_H`, `SOL_TTF_CACHE_SLOTS`: Override the TTF/OTF LRU glyph atlas dimensions and cache capacity (defaults: `512`, `512`, `256`).
+- `SOL_USE_GLES3`: Selects OpenGL ES 3.0 (`#version 300 es`, `GL_TEXTURE_SWIZZLE_R/B`) in `sol_gpu_gl.c` (enabled automatically under `__ANDROID__`).
 
 ## Benchmarks
 
@@ -154,20 +157,22 @@ Notes:
 ## Building, Testing & Tooling
 
 ```sh
-make all                 # static library + dist/solsticesfg.h amalgamation
-make test                # runs 14 test suites both modularly and via dist/solsticesfg.h
-make test-san            # runs tests with ASan + UBSan
-make test-freestanding   # compiles core and tests with -ffreestanding -nostdlib
-make test-no-stdio       # runs tests with -DSOL_NO_STDIO
-make fuzz-smoke          # builds and runs standalone parser fuzz targets (tests/fuzz/)
-make bench               # runs benchmarks/bench_all.c in release mode
-make check-rawfb         # verifies freestanding raw framebuffer backend compilation
+make all                                   # static library + dist/solsticesfg.h amalgamation
+make test                                  # runs 18 test suites both modularly and via dist/solsticesfg.h
+make test-san                              # runs tests with ASan + UBSan
+make test-freestanding                     # compiles core and tests with -ffreestanding -nostdlib
+make test-no-stdio                         # runs tests with -DSOL_NO_STDIO
+make fuzz-smoke                            # builds and runs standalone parser fuzz targets (tests/fuzz/)
+make bench                                 # runs benchmarks/bench_all.c in release mode
+make check-rawfb                           # verifies freestanding raw framebuffer backend compilation
 make check-backends-linux
 make check-backends-freebsd
 make check-backends-macos
-make lint                # runs cppcheck static analysis
-make format-check        # verifies .clang-format compliance
-make MODE=release sandbox
+make check-backends-android ANDROID_NDK=... # builds Android NDK backend + EGL/GLES 3.0 .so
+make lint                                  # runs cppcheck static analysis
+make format-check                          # verifies .clang-format compliance
+make MODE=release sandbox                  # interactive 9-tab demo (including Animation Lab)
+make MODE=release media-viewer             # drag-and-drop image, GIF, and video viewer (ffmpeg in PATH)
 ```
 
 ## Contributing

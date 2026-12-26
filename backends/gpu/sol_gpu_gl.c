@@ -154,13 +154,13 @@ sol_gpu_gl_t *sol_gpu_gl_create(void) {
         return NULL;
     }
 
-    "OpenGL #ifdef SOL_USE_GLES3
-        snprintf(gl->adapter, sizeof(gl->adapter), "OpenGL ES %d.%d / %s", major, minor,
-                 (const char *)renderer);
+#ifdef SOL_USE_GLES3
+    snprintf(gl->adapter, sizeof(gl->adapter), "OpenGL ES %d.%d / %s", major, minor,
+             (const char *)renderer);
 #else
     snprintf(gl->adapter, sizeof(gl->adapter), "OpenGL %d.%d / %s", major, minor,
              (const char *)renderer);
-#endif % d.% d / % s "
+#endif
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &gl->max_texture);
     glUseProgram(gl->program);
     gl->size_uniform = glGetUniformLocation(gl->program, "u_size");

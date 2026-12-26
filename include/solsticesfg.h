@@ -30,7 +30,7 @@ extern "C" {
 #endif
 
 #define SOL_VERSION_MAJOR 1
-#define SOL_VERSION_MINOR 0
+#define SOL_VERSION_MINOR 1
 #define SOL_VERSION_PATCH 0
 
 /* Symbol visibility for shared library builds */
