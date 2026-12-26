@@ -4,9 +4,18 @@
  * Constants & Internal Structures
  * ============================================================================ */
 
-#define SOL__TTF_ATLAS_W 512
-#define SOL__TTF_ATLAS_H 512
-#define SOL__TTF_CACHE_SLOTS 256
+#ifndef SOL_TTF_ATLAS_W
+    #define SOL_TTF_ATLAS_W 512
+#endif
+#ifndef SOL_TTF_ATLAS_H
+    #define SOL_TTF_ATLAS_H 512
+#endif
+#ifndef SOL_TTF_CACHE_SLOTS
+    #define SOL_TTF_CACHE_SLOTS 256
+#endif
+#define SOL__TTF_ATLAS_W SOL_TTF_ATLAS_W
+#define SOL__TTF_ATLAS_H SOL_TTF_ATLAS_H
+#define SOL__TTF_CACHE_SLOTS SOL_TTF_CACHE_SLOTS
 #define SOL__TTF_MAX_EDGES 4096
 #define SOL__TTF_MAX_GLYPH_DIM 640
 #define SOL__TTF_MAX_COMPOUND 8
@@ -95,6 +104,7 @@ typedef struct sol__ttf_state {
     int32_t *area_row;
     int32_t *cover_row;
     size_t row_cap;
+    uint32_t atlas_version;
 } sol__ttf_state_t;
 
 /* ============================================================================
@@ -1687,11 +1697,12 @@ SOL_PRIVATE bool sol__ttf_alloc_in_atlas(sol__ttf_state_t *st, int32_t w, int32_
     if (ph > st->shelf_h) {
         st->shelf_h = ph;
     }
+    st->atlas_version++;
     return true;
 }
 
-bool sol__ttf_lookup_glyph(void *ttf_state, uint32_t codepoint, int32_t px_height,
-                           sol_glyph_bitmap_t *out_glyph) {
+SOL_PRIVATE bool sol__ttf_lookup_glyph_unlocked(void *ttf_state, uint32_t codepoint,
+                                                int32_t px_height, sol_glyph_bitmap_t *out_glyph) {
     sol__ttf_state_t *st = (sol__ttf_state_t *)ttf_state;
     uint16_t gid;
     size_t i;
@@ -1765,6 +1776,7 @@ bool sol__ttf_lookup_glyph(void *ttf_state, uint32_t codepoint, int32_t px_heigh
 
             if (!sol__cff_index_get(st->data, &st->cff_charstrings, (size_t)gid, &cs_off,
                                     &cs_len)) {
+
                 return false;
             }
             SOL_MEMSET(&vm, 0, sizeof(vm));
@@ -1772,6 +1784,7 @@ bool sol__ttf_lookup_glyph(void *ttf_state, uint32_t codepoint, int32_t px_heigh
             vm.px_height = px_height;
             vm.adv_units = st->cff_default_w;
             if (!sol__cff_exec(&vm, cs_off, cs_len, 0)) {
+
                 return false;
             }
             if (st->hmtx_off == 0u && vm.adv_units > 0) {
@@ -1782,6 +1795,7 @@ bool sol__ttf_lookup_glyph(void *ttf_state, uint32_t codepoint, int32_t px_heigh
         } else {
             static const int32_t k_ident[6] = {SOL_FX16_ONE, 0, 0, 0, SOL_FX16_ONE, 0};
             if (!sol__ttf_load_glyf(st, gid, px_height, k_ident, 0)) {
+
                 return false;
             }
         }
@@ -1809,6 +1823,7 @@ bool sol__ttf_lookup_glyph(void *ttf_state, uint32_t codepoint, int32_t px_heigh
             out_glyph->pixels = NULL;
             out_glyph->is_1bpp = false;
             out_glyph->lsb_first = false;
+
             return true;
         }
 
@@ -1845,9 +1860,11 @@ bool sol__ttf_lookup_glyph(void *ttf_state, uint32_t codepoint, int32_t px_heigh
                           by + 1);
 
             if (bw <= 0 || bh <= 0 || bw > SOL__TTF_MAX_GLYPH_DIM || bh > SOL__TTF_MAX_GLYPH_DIM) {
+
                 return false;
             }
             if ((size_t)(bw + 1) > st->row_cap) {
+
                 return false;
             }
 
@@ -1859,6 +1876,7 @@ bool sol__ttf_lookup_glyph(void *ttf_state, uint32_t codepoint, int32_t px_heigh
 
                 /* Rasterize into scratch fallback_bmp first, then copy to atlas if fits */
                 if ((size_t)bw * (size_t)bh > st->fallback_cap) {
+
                     return false;
                 }
                 sol__ttf_rasterize(st, st->fallback_bmp, bx, by, bw, bh);
@@ -1880,6 +1898,7 @@ bool sol__ttf_lookup_glyph(void *ttf_state, uint32_t codepoint, int32_t px_heigh
                                        (size_t)ax,
                                    st->fallback_bmp + (size_t)row * (size_t)bw, (size_t)bw);
                     }
+                    st->atlas_version++;
                     s->atlas_x = ax;
                     s->atlas_y = ay;
                     s->standalone = false;
@@ -1897,7 +1916,6 @@ bool sol__ttf_lookup_glyph(void *ttf_state, uint32_t codepoint, int32_t px_heigh
                     out_glyph->pitch = bw;
                     out_glyph->pixels = st->fallback_bmp;
                 }
-
                 out_glyph->width = bw;
                 out_glyph->height = bh;
                 out_glyph->bearing_x = bx;
@@ -1905,10 +1923,20 @@ bool sol__ttf_lookup_glyph(void *ttf_state, uint32_t codepoint, int32_t px_heigh
                 out_glyph->advance = adv_px;
                 out_glyph->is_1bpp = false;
                 out_glyph->lsb_first = false;
+
                 return true;
             }
         }
     }
+}
+
+bool sol__ttf_lookup_glyph(void *ttf_state, uint32_t codepoint, int32_t px_height,
+                           sol_glyph_bitmap_t *out_glyph) {
+    bool ok;
+    sol__ttf_lock();
+    ok = sol__ttf_lookup_glyph_unlocked(ttf_state, codepoint, px_height, out_glyph);
+    sol__ttf_unlock();
+    return ok;
 }
 
 sol_status_t sol_font_load_ttf_mem(sol_font_t *font, const uint8_t *data, size_t size,
@@ -1986,7 +2014,7 @@ sol_status_t sol_font_load_ttf_mem(sol_font_t *font, const uint8_t *data, size_t
     SOL_MEMCPY(st->owned_data, data, size);
     st->data = st->owned_data;
     SOL_MEMSET(st->atlas, 0, (size_t)SOL__TTF_ATLAS_W * (size_t)SOL__TTF_ATLAS_H);
-
+    st->atlas_version = 1u;
     for (t = 0u; t < n_tables; ++t) {
         const uint8_t *rec = st->data + sfnt_off + 12u + (size_t)t * 16u;
         uint32_t off = sol__ttf_u32(rec + 8u);
@@ -2109,4 +2137,29 @@ fail:
         SOL_MEMSET(font, 0, sizeof(*font));
     }
     return SOL_ERR_INVALID_ARG;
+}
+
+bool sol_font_get_atlas(const sol_font_t *font, const uint8_t **out_pixels, int32_t *out_w,
+                        int32_t *out_h, uint32_t *out_version) {
+    const sol__ttf_state_t *st;
+    if (font == NULL || font->kind != SOL_FONT_TTF || font->ttf_state == NULL) {
+        return false;
+    }
+    st = (const sol__ttf_state_t *)font->ttf_state;
+    if (st->atlas == NULL) {
+        return false;
+    }
+    if (out_pixels != NULL) {
+        *out_pixels = st->atlas;
+    }
+    if (out_w != NULL) {
+        *out_w = SOL__TTF_ATLAS_W;
+    }
+    if (out_h != NULL) {
+        *out_h = SOL__TTF_ATLAS_H;
+    }
+    if (out_version != NULL) {
+        *out_version = st->atlas_version;
+    }
+    return true;
 }

@@ -615,6 +615,35 @@ sol_color_t sol_gradient_eval(const sol_gradient_stop_t *stops, size_t count, ui
     return stops[count - 1u].color;
 }
 
+typedef struct sol__grad_lin_ctx {
+    sol_surface_t *surf;
+    sol_rect_t r;
+    int32_t x0;
+    int32_t y0;
+    int64_t dx;
+    int64_t dy;
+    int64_t len2;
+    const sol_color_t *grad_lut;
+} sol__grad_lin_ctx_t;
+
+SOL_PRIVATE void sol__grad_lin_rows(int32_t y_start, int32_t y_end, void *user) {
+    const sol__grad_lin_ctx_t *ctx = (const sol__grad_lin_ctx_t *)user;
+    int32_t row;
+    int32_t col;
+    for (row = y_start; row < y_end; ++row) {
+        uint32_t *dst = ctx->surf->pixels + (size_t)row * (size_t)ctx->surf->stride;
+        int64_t proj = ((int64_t)ctx->r.x - (int64_t)ctx->x0) * ctx->dx +
+                       ((int64_t)row - (int64_t)ctx->y0) * ctx->dy;
+        for (col = ctx->r.x; col < ctx->r.x + ctx->r.w; ++col) {
+            uint8_t t = (proj <= 0)
+                            ? 0u
+                            : ((proj >= ctx->len2) ? 255u : (uint8_t)((proj * 255) / ctx->len2));
+            dst[col] = sol__blend_argb_fast(dst[col], ctx->grad_lut[t]);
+            proj += ctx->dx;
+        }
+    }
+}
+
 void sol_fill_rect_gradient_linear(sol_surface_t *surf, sol_rect_t rect, int32_t x0, int32_t y0,
                                    int32_t x1, int32_t y1, const sol_gradient_stop_t *stops,
                                    size_t stop_count, bool linear_gamma) {
@@ -624,8 +653,6 @@ void sol_fill_rect_gradient_linear(sol_surface_t *surf, sol_rect_t rect, int32_t
     int64_t len2;
     sol_color_t grad_lut[256];
     int32_t i;
-    int32_t row;
-    int32_t col;
 
     if (surf == NULL || surf->pixels == NULL || stops == NULL || stop_count == 0u) {
         return;
@@ -649,23 +676,64 @@ void sol_fill_rect_gradient_linear(sol_surface_t *surf, sol_rect_t rect, int32_t
         grad_lut[i] = sol_gradient_eval(stops, stop_count, (uint8_t)i, linear_gamma);
     }
 
-    for (row = r.y; row < r.y + r.h; ++row) {
-        uint32_t *dst = surf->pixels + (size_t)row * (size_t)surf->stride;
-        int64_t proj = ((int64_t)r.x - (int64_t)x0) * dx + ((int64_t)row - (int64_t)y0) * dy;
+    {
+        sol__grad_lin_ctx_t ctx;
+        ctx.surf = surf;
+        ctx.r = r;
+        ctx.x0 = x0;
+        ctx.y0 = y0;
+        ctx.dx = dx;
+        ctx.dy = dy;
+        ctx.len2 = len2;
+        ctx.grad_lut = grad_lut;
+        if ((int64_t)r.w * (int64_t)r.h >= 65536) {
+            sol_mt_parallel_for(r.y, r.y + r.h, 16, sol__grad_lin_rows, &ctx);
+        } else {
+            sol__grad_lin_rows(r.y, r.y + r.h, &ctx);
+        }
+    }
+}
 
-        for (col = r.x; col < r.x + r.w; ++col) {
+typedef struct sol__grad_rad_ctx {
+    sol_surface_t *surf;
+    sol_rect_t r;
+    int32_t cx;
+    int32_t cy;
+    int32_t radius;
+    const sol_color_t *grad_lut;
+} sol__grad_rad_ctx_t;
+
+SOL_PRIVATE void sol__grad_rad_rows(int32_t y_start, int32_t y_end, void *user) {
+    const sol__grad_rad_ctx_t *ctx = (const sol__grad_rad_ctx_t *)user;
+    int32_t row;
+    int32_t col;
+
+    for (row = y_start; row < y_end; ++row) {
+        uint32_t *dst = ctx->surf->pixels + (size_t)row * (size_t)ctx->surf->stride;
+        int64_t dy = (int64_t)row - (int64_t)ctx->cy;
+        uint64_t dy2 = (uint64_t)(dy * dy);
+        int64_t dx0 = (int64_t)ctx->r.x - (int64_t)ctx->cx;
+        uint64_t dist = (uint64_t)sol__isqrt64((uint64_t)(dx0 * dx0) + dy2);
+
+        for (col = ctx->r.x; col < ctx->r.x + ctx->r.w; ++col) {
+            int64_t dx = (int64_t)col - (int64_t)ctx->cx;
+            uint64_t dist2 = (uint64_t)(dx * dx) + dy2;
             uint8_t t;
-            sol_color_t c;
-            if (proj <= 0) {
-                t = 0u;
-            } else if (proj >= len2) {
-                t = 255u;
+
+            if (col <= ctx->cx) {
+                while (dist * dist > dist2) {
+                    dist--;
+                }
             } else {
-                t = (uint8_t)((proj * 255) / len2);
+                while ((dist + 1u) * (dist + 1u) <= dist2) {
+                    dist++;
+                }
             }
-            c = grad_lut[t];
-            dst[col] = sol__blend_argb_fast(dst[col], c);
-            proj += dx;
+
+            t = (dist >= (uint64_t)ctx->radius)
+                    ? 255u
+                    : (uint8_t)((dist * 255ull) / (uint64_t)ctx->radius);
+            dst[col] = sol__blend_argb_fast(dst[col], ctx->grad_lut[t]);
         }
     }
 }
@@ -676,8 +744,6 @@ void sol_fill_rect_gradient_radial(sol_surface_t *surf, sol_rect_t rect, int32_t
     sol_rect_t r;
     sol_color_t grad_lut[256];
     int32_t i;
-    int32_t row;
-    int32_t col;
 
     if (surf == NULL || surf->pixels == NULL || stops == NULL || stop_count == 0u) {
         return;
@@ -697,78 +763,59 @@ void sol_fill_rect_gradient_radial(sol_surface_t *surf, sol_rect_t rect, int32_t
         grad_lut[i] = sol_gradient_eval(stops, stop_count, (uint8_t)i, linear_gamma);
     }
 
-    for (row = r.y; row < r.y + r.h; ++row) {
-        uint32_t *dst = surf->pixels + (size_t)row * (size_t)surf->stride;
-        int64_t dy = (int64_t)row - (int64_t)cy;
-        uint64_t dy2 = (uint64_t)(dy * dy);
-        int64_t dx0 = (int64_t)r.x - (int64_t)cx;
-        uint64_t dist = (uint64_t)sol__isqrt64((uint64_t)(dx0 * dx0) + dy2);
-
-        for (col = r.x; col < r.x + r.w; ++col) {
-            int64_t dx = (int64_t)col - (int64_t)cx;
-            uint64_t dist2 = (uint64_t)(dx * dx) + dy2;
-            uint8_t t;
-            sol_color_t c;
-
-            if (col <= cx) {
-                while (dist * dist > dist2) {
-                    dist--;
-                }
-            } else {
-                while ((dist + 1u) * (dist + 1u) <= dist2) {
-                    dist++;
-                }
-            }
-
-            t = (dist >= (uint64_t)radius) ? 255u : (uint8_t)((dist * 255ull) / (uint64_t)radius);
-            c = grad_lut[t];
-            dst[col] = sol__blend_argb_fast(dst[col], c);
+    {
+        sol__grad_rad_ctx_t ctx;
+        ctx.surf = surf;
+        ctx.r = r;
+        ctx.cx = cx;
+        ctx.cy = cy;
+        ctx.radius = radius;
+        ctx.grad_lut = grad_lut;
+        if ((int64_t)r.w * (int64_t)r.h >= 65536) {
+            sol_mt_parallel_for(r.y, r.y + r.h, 16, sol__grad_rad_rows, &ctx);
+        } else {
+            sol__grad_rad_rows(r.y, r.y + r.h, &ctx);
         }
     }
 }
 
-void sol_fill_rect_gradient_4(sol_surface_t *surf, sol_rect_t rect, sol_color_t tl, sol_color_t tr,
-                              sol_color_t br, sol_color_t bl) {
+typedef struct sol__grad4_ctx {
+    sol_surface_t *surf;
+    sol_rect_t rect;
     sol_rect_t r;
+    sol_color_t tl;
+    sol_color_t tr;
+    sol_color_t br;
+    sol_color_t bl;
     int32_t denom_w;
     int32_t denom_h;
+    bool all_opaque;
+} sol__grad4_ctx_t;
+
+SOL_PRIVATE void sol__grad4_rows(int32_t y_start, int32_t y_end, void *user) {
+    const sol__grad4_ctx_t *ctx = (const sol__grad4_ctx_t *)user;
     int32_t row;
     int32_t col;
-    bool all_opaque;
 
-    if (surf == NULL || surf->pixels == NULL || rect.w <= 0 || rect.h <= 0) {
-        return;
-    }
-
-    r = sol_rect_intersect(rect, surf->clip);
-    if (r.w <= 0 || r.h <= 0) {
-        return;
-    }
-
-    denom_w = (rect.w > 1) ? (rect.w - 1) : 1;
-    denom_h = (rect.h > 1) ? (rect.h - 1) : 1;
-    all_opaque = (SOL_COLOR_A(tl) == 255u && SOL_COLOR_A(tr) == 255u && SOL_COLOR_A(br) == 255u &&
-                  SOL_COLOR_A(bl) == 255u);
-
-    for (row = r.y; row < r.y + r.h; ++row) {
-        uint8_t ty = (uint8_t)(((int64_t)(row - rect.y) * 255) / denom_h);
-        sol_color_t left_c = sol_color_lerp(tl, bl, ty);
-        sol_color_t right_c = sol_color_lerp(tr, br, ty);
-        uint32_t *dst = surf->pixels + (size_t)row * (size_t)surf->stride;
+    for (row = y_start; row < y_end; ++row) {
+        uint8_t ty = (uint8_t)(((int64_t)(row - ctx->rect.y) * 255) / ctx->denom_h);
+        sol_color_t left_c = sol_color_lerp(ctx->tl, ctx->bl, ty);
+        sol_color_t right_c = sol_color_lerp(ctx->tr, ctx->br, ty);
+        uint32_t *dst = ctx->surf->pixels + (size_t)row * (size_t)ctx->surf->stride;
 
         int32_t dr =
-            (((int32_t)SOL_COLOR_R(right_c) - (int32_t)SOL_COLOR_R(left_c)) << 16) / denom_w;
+            (((int32_t)SOL_COLOR_R(right_c) - (int32_t)SOL_COLOR_R(left_c)) << 16) / ctx->denom_w;
         int32_t dg =
-            (((int32_t)SOL_COLOR_G(right_c) - (int32_t)SOL_COLOR_G(left_c)) << 16) / denom_w;
+            (((int32_t)SOL_COLOR_G(right_c) - (int32_t)SOL_COLOR_G(left_c)) << 16) / ctx->denom_w;
         int32_t db =
-            (((int32_t)SOL_COLOR_B(right_c) - (int32_t)SOL_COLOR_B(left_c)) << 16) / denom_w;
-        int32_t x_off = r.x - rect.x;
+            (((int32_t)SOL_COLOR_B(right_c) - (int32_t)SOL_COLOR_B(left_c)) << 16) / ctx->denom_w;
+        int32_t x_off = ctx->r.x - ctx->rect.x;
         int32_t r_fp = ((int32_t)SOL_COLOR_R(left_c) << 16) + 0x8000 + dr * x_off;
         int32_t g_fp = ((int32_t)SOL_COLOR_G(left_c) << 16) + 0x8000 + dg * x_off;
         int32_t b_fp = ((int32_t)SOL_COLOR_B(left_c) << 16) + 0x8000 + db * x_off;
 
-        if (all_opaque) {
-            for (col = r.x; col < r.x + r.w; ++col) {
+        if (ctx->all_opaque) {
+            for (col = ctx->r.x; col < ctx->r.x + ctx->r.w; ++col) {
                 uint32_t rr = (uint32_t)((r_fp < 0) ? 0 : ((r_fp > 0xFF0000) ? 255 : (r_fp >> 16)));
                 uint32_t gg = (uint32_t)((g_fp < 0) ? 0 : ((g_fp > 0xFF0000) ? 255 : (g_fp >> 16)));
                 uint32_t bb = (uint32_t)((b_fp < 0) ? 0 : ((b_fp > 0xFF0000) ? 255 : (b_fp >> 16)));
@@ -778,10 +825,10 @@ void sol_fill_rect_gradient_4(sol_surface_t *surf, sol_rect_t rect, sol_color_t 
                 b_fp += db;
             }
         } else {
-            int32_t da =
-                (((int32_t)SOL_COLOR_A(right_c) - (int32_t)SOL_COLOR_A(left_c)) << 16) / denom_w;
+            int32_t da = (((int32_t)SOL_COLOR_A(right_c) - (int32_t)SOL_COLOR_A(left_c)) << 16) /
+                         ctx->denom_w;
             int32_t a_fp = ((int32_t)SOL_COLOR_A(left_c) << 16) + 0x8000 + da * x_off;
-            for (col = r.x; col < r.x + r.w; ++col) {
+            for (col = ctx->r.x; col < ctx->r.x + ctx->r.w; ++col) {
                 uint32_t aa = (uint32_t)((a_fp < 0) ? 0 : ((a_fp > 0xFF0000) ? 255 : (a_fp >> 16)));
                 uint32_t rr = (uint32_t)((r_fp < 0) ? 0 : ((r_fp > 0xFF0000) ? 255 : (r_fp >> 16)));
                 uint32_t gg = (uint32_t)((g_fp < 0) ? 0 : ((g_fp > 0xFF0000) ? 255 : (g_fp >> 16)));
@@ -793,5 +840,38 @@ void sol_fill_rect_gradient_4(sol_surface_t *surf, sol_rect_t rect, sol_color_t 
                 b_fp += db;
             }
         }
+    }
+}
+
+void sol_fill_rect_gradient_4(sol_surface_t *surf, sol_rect_t rect, sol_color_t tl, sol_color_t tr,
+                              sol_color_t br, sol_color_t bl) {
+    sol_rect_t r;
+    sol__grad4_ctx_t ctx;
+
+    if (surf == NULL || surf->pixels == NULL || rect.w <= 0 || rect.h <= 0) {
+        return;
+    }
+
+    r = sol_rect_intersect(rect, surf->clip);
+    if (r.w <= 0 || r.h <= 0) {
+        return;
+    }
+
+    ctx.surf = surf;
+    ctx.rect = rect;
+    ctx.r = r;
+    ctx.tl = tl;
+    ctx.tr = tr;
+    ctx.br = br;
+    ctx.bl = bl;
+    ctx.denom_w = (rect.w > 1) ? (rect.w - 1) : 1;
+    ctx.denom_h = (rect.h > 1) ? (rect.h - 1) : 1;
+    ctx.all_opaque = (SOL_COLOR_A(tl) == 255u && SOL_COLOR_A(tr) == 255u &&
+                      SOL_COLOR_A(br) == 255u && SOL_COLOR_A(bl) == 255u);
+
+    if ((int64_t)r.w * (int64_t)r.h >= 65536) {
+        sol_mt_parallel_for(r.y, r.y + r.h, 16, sol__grad4_rows, &ctx);
+    } else {
+        sol__grad4_rows(r.y, r.y + r.h, &ctx);
     }
 }

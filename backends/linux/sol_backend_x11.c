@@ -29,7 +29,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "../sol_backend.h"
+#include "sol_backend_x11.h"
 
 #define SOL__X11_EV_CAP 256
 #define SOL__X11_CLIP_CAP 4096
@@ -560,6 +560,18 @@ void sol_window_restore(sol_window_t *win) {
     }
 }
 
+void sol_window_set_fullscreen(sol_window_t *win, bool fullscreen) {
+    if (win != NULL && win->dpy != NULL) {
+        Atom fs = XInternAtom(win->dpy, "_NET_WM_STATE_FULLSCREEN", False);
+        sol__x11_send_wm_state(win, fullscreen ? 1 : 0, fs, None);
+    }
+}
+
+bool sol_window_is_fullscreen(const sol_window_t *win) {
+    (void)win;
+    return false;
+}
+
 void sol_window_set_topmost(sol_window_t *win, bool topmost) {
     if (win != NULL && win->dpy != NULL) {
         sol__x11_send_wm_state(win, topmost ? 1 : 0, win->atom_above, None);
@@ -808,6 +820,15 @@ bool sol_window_poll_event(sol_window_t *win, sol_event_t *out_ev) {
     *out_ev = win->queue[win->q_head];
     win->q_head = (win->q_head + 1u) % SOL__X11_EV_CAP;
     return true;
+}
+
+bool sol_x11_get_window(const sol_window_t *win, Display **display, Window *window) {
+    if (win == NULL || display == NULL || window == NULL) {
+        return false;
+    }
+    *display = win->dpy;
+    *window = win->window;
+    return *display != NULL && *window != None;
 }
 
 sol_surface_t *sol_window_surface(sol_window_t *win) {

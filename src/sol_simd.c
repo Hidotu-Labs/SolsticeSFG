@@ -66,8 +66,6 @@ SOL_PRIVATE uint32_t sol__probe_cpu_features(void) {
     #endif
     (void)eax;
     (void)ebx;
-    (void)eax;
-    (void)ebx;
     (void)ecx;
 
     if ((edx & (1u << 26)) != 0u) {

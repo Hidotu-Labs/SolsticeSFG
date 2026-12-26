@@ -873,6 +873,22 @@ void sol_window_restore(sol_window_t *win) {
     }
 }
 
+void sol_window_set_fullscreen(sol_window_t *win, bool fullscreen) {
+    if (win != NULL && win->xdg_top != NULL) {
+        if (fullscreen) {
+            xdg_toplevel_set_fullscreen(win->xdg_top, NULL);
+        } else {
+            xdg_toplevel_unset_fullscreen(win->xdg_top);
+        }
+        wl_display_flush(win->display);
+    }
+}
+
+bool sol_window_is_fullscreen(const sol_window_t *win) {
+    (void)win;
+    return false;
+}
+
 void sol_window_set_topmost(sol_window_t *win, bool topmost) {
     (void)win;
     (void)topmost;

@@ -121,11 +121,38 @@ SOL_PRIVATE void sol__stackblur_span(uint32_t *base, int32_t len, int32_t step, 
     }
 }
 
+typedef struct sol__blur_ctx {
+    sol_surface_t *surf;
+    sol_rect_t rect;
+    sol_rect_t r;
+    int32_t cr;
+    uint64_t cr2;
+    int32_t rad;
+} sol__blur_ctx_t;
+
+SOL_PRIVATE void sol__blur_rect_h_worker(int32_t y0, int32_t y1, void *user) {
+    const sol__blur_ctx_t *ctx = (const sol__blur_ctx_t *)user;
+    int32_t y;
+    for (y = y0; y < y1; ++y) {
+        sol__stackblur_span(ctx->surf->pixels + (size_t)(ctx->r.y + y) * (size_t)ctx->surf->stride +
+                                (size_t)ctx->r.x,
+                            ctx->r.w, 1, ctx->rad);
+    }
+}
+
+SOL_PRIVATE void sol__blur_rect_v_worker(int32_t x0, int32_t x1, void *user) {
+    const sol__blur_ctx_t *ctx = (const sol__blur_ctx_t *)user;
+    int32_t x;
+    for (x = x0; x < x1; ++x) {
+        sol__stackblur_span(ctx->surf->pixels + (size_t)ctx->r.y * (size_t)ctx->surf->stride +
+                                (size_t)(ctx->r.x + x),
+                            ctx->r.h, ctx->surf->stride, ctx->rad);
+    }
+}
+
 void sol_blur_rect(sol_surface_t *surf, sol_rect_t rect, int32_t radius) {
     sol_rect_t r;
-    int32_t rad;
-    int32_t x;
-    int32_t y;
+    sol__blur_ctx_t ctx;
 
     if (surf == NULL || surf->pixels == NULL || radius <= 0) {
         return;
@@ -136,15 +163,77 @@ void sol_blur_rect(sol_surface_t *surf, sol_rect_t rect, int32_t radius) {
         return;
     }
 
-    rad = (radius > SOL__MAX_BLUR_RADIUS) ? SOL__MAX_BLUR_RADIUS : radius;
+    ctx.surf = surf;
+    ctx.rect = rect;
+    ctx.r = r;
+    ctx.cr = 0;
+    ctx.cr2 = 0u;
+    ctx.rad = (radius > SOL__MAX_BLUR_RADIUS) ? SOL__MAX_BLUR_RADIUS : radius;
 
-    for (y = 0; y < r.h; ++y) {
-        sol__stackblur_span(surf->pixels + (size_t)(r.y + y) * (size_t)surf->stride + (size_t)r.x,
-                            r.w, 1, rad);
+    if ((int64_t)r.w * (int64_t)r.h >= 98304) {
+        sol_mt_parallel_for(0, r.h, 16, sol__blur_rect_h_worker, &ctx);
+        sol_mt_parallel_for(0, r.w, 16, sol__blur_rect_v_worker, &ctx);
+    } else {
+        sol__blur_rect_h_worker(0, r.h, &ctx);
+        sol__blur_rect_v_worker(0, r.w, &ctx);
     }
-    for (x = 0; x < r.w; ++x) {
-        sol__stackblur_span(surf->pixels + (size_t)r.y * (size_t)surf->stride + (size_t)(r.x + x),
-                            r.h, surf->stride, rad);
+}
+
+SOL_PRIVATE void sol__blur_rrect_h_worker(int32_t y0, int32_t y1, void *user) {
+    const sol__blur_ctx_t *ctx = (const sol__blur_ctx_t *)user;
+    int32_t row;
+
+    for (row = y0; row < y1; ++row) {
+        int32_t ly = row - ctx->rect.y;
+        int32_t inset = 0;
+
+        if (ly < ctx->cr) {
+            int64_t dy = (int64_t)ctx->cr - (int64_t)ly;
+            inset = ctx->cr - (int32_t)sol__isqrt64(ctx->cr2 - (uint64_t)(dy * dy));
+        } else if (ly >= ctx->rect.h - ctx->cr) {
+            int64_t dy = (int64_t)ly - (int64_t)(ctx->rect.h - 1 - ctx->cr);
+            inset = ctx->cr - (int32_t)sol__isqrt64(ctx->cr2 - (uint64_t)(dy * dy));
+        }
+
+        {
+            int32_t x0 = (int32_t)SOL_MAX((int64_t)ctx->rect.x + inset, (int64_t)ctx->r.x);
+            int32_t x1 = (int32_t)SOL_MIN((int64_t)ctx->rect.x + ctx->rect.w - 1 - inset,
+                                          (int64_t)ctx->r.x + ctx->r.w - 1);
+            if (x1 > x0) {
+                sol__stackblur_span(ctx->surf->pixels + (size_t)row * (size_t)ctx->surf->stride +
+                                        (size_t)x0,
+                                    x1 - x0 + 1, 1, ctx->rad);
+            }
+        }
+    }
+}
+
+SOL_PRIVATE void sol__blur_rrect_v_worker(int32_t x0, int32_t x1, void *user) {
+    const sol__blur_ctx_t *ctx = (const sol__blur_ctx_t *)user;
+    int32_t col;
+
+    for (col = x0; col < x1; ++col) {
+        int32_t lx = col - ctx->rect.x;
+        int32_t inset = 0;
+
+        if (lx < ctx->cr) {
+            int64_t dx = (int64_t)ctx->cr - (int64_t)lx;
+            inset = ctx->cr - (int32_t)sol__isqrt64(ctx->cr2 - (uint64_t)(dx * dx));
+        } else if (lx >= ctx->rect.w - ctx->cr) {
+            int64_t dx = (int64_t)lx - (int64_t)(ctx->rect.w - 1 - ctx->cr);
+            inset = ctx->cr - (int32_t)sol__isqrt64(ctx->cr2 - (uint64_t)(dx * dx));
+        }
+
+        {
+            int32_t y0 = (int32_t)SOL_MAX((int64_t)ctx->rect.y + inset, (int64_t)ctx->r.y);
+            int32_t y1 = (int32_t)SOL_MIN((int64_t)ctx->rect.y + ctx->rect.h - 1 - inset,
+                                          (int64_t)ctx->r.y + ctx->r.h - 1);
+            if (y1 > y0) {
+                sol__stackblur_span(ctx->surf->pixels + (size_t)y0 * (size_t)ctx->surf->stride +
+                                        (size_t)col,
+                                    y1 - y0 + 1, ctx->surf->stride, ctx->rad);
+            }
+        }
     }
 }
 
@@ -152,10 +241,7 @@ void sol_blur_rounded_rect(sol_surface_t *surf, sol_rect_t rect, int32_t corner_
                            int32_t blur_radius) {
     sol_rect_t r;
     int32_t cr;
-    int32_t rad;
-    int32_t row;
-    int32_t col;
-    uint64_t cr2;
+    sol__blur_ctx_t ctx;
 
     if (surf == NULL || surf->pixels == NULL || rect.w <= 1 || rect.h <= 1 || blur_radius <= 0) {
         return;
@@ -176,53 +262,98 @@ void sol_blur_rounded_rect(sol_surface_t *surf, sol_rect_t rect, int32_t corner_
         return;
     }
 
-    rad = (blur_radius > SOL__MAX_BLUR_RADIUS) ? SOL__MAX_BLUR_RADIUS : blur_radius;
-    cr2 = (uint64_t)cr * (uint64_t)cr;
+    ctx.surf = surf;
+    ctx.rect = rect;
+    ctx.r = r;
+    ctx.cr = cr;
+    ctx.cr2 = (uint64_t)cr * (uint64_t)cr;
+    ctx.rad = (blur_radius > SOL__MAX_BLUR_RADIUS) ? SOL__MAX_BLUR_RADIUS : blur_radius;
 
-    /* Pass 1: Horizontal spans trimmed to rounded corners */
-    for (row = r.y; row < r.y + r.h; ++row) {
-        int32_t ly = row - rect.y;
-        int32_t inset = 0;
-
-        if (ly < cr) {
-            int64_t dy = (int64_t)cr - (int64_t)ly;
-            inset = cr - (int32_t)sol__isqrt64(cr2 - (uint64_t)(dy * dy));
-        } else if (ly >= rect.h - cr) {
-            int64_t dy = (int64_t)ly - (int64_t)(rect.h - 1 - cr);
-            inset = cr - (int32_t)sol__isqrt64(cr2 - (uint64_t)(dy * dy));
-        }
-
-        {
-            int32_t x0 = (int32_t)SOL_MAX((int64_t)rect.x + inset, (int64_t)r.x);
-            int32_t x1 =
-                (int32_t)SOL_MIN((int64_t)rect.x + rect.w - 1 - inset, (int64_t)r.x + r.w - 1);
-            if (x1 > x0) {
-                sol__stackblur_span(surf->pixels + (size_t)row * (size_t)surf->stride + (size_t)x0,
-                                    x1 - x0 + 1, 1, rad);
-            }
-        }
+    if ((int64_t)r.w * (int64_t)r.h >= 98304) {
+        sol_mt_parallel_for(r.y, r.y + r.h, 16, sol__blur_rrect_h_worker, &ctx);
+        sol_mt_parallel_for(r.x, r.x + r.w, 16, sol__blur_rrect_v_worker, &ctx);
+    } else {
+        sol__blur_rrect_h_worker(r.y, r.y + r.h, &ctx);
+        sol__blur_rrect_v_worker(r.x, r.x + r.w, &ctx);
     }
+}
 
-    /* Pass 2: Vertical spans trimmed to rounded corners */
-    for (col = r.x; col < r.x + r.w; ++col) {
-        int32_t lx = col - rect.x;
-        int32_t inset = 0;
+typedef struct sol__shadow_ctx {
+    sol_surface_t *surf;
+    sol_rect_t box;
+    sol_rect_t clip_r;
+    int32_t rad;
+    int64_t blur_fp8;
+    int32_t core_x0;
+    int32_t core_x1;
+    int32_t core_y0;
+    int32_t core_y1;
+    uint32_t base_a;
+    uint32_t rgb;
+    sol_color_t color;
+} sol__shadow_ctx_t;
 
-        if (lx < cr) {
-            int64_t dx = (int64_t)cr - (int64_t)lx;
-            inset = cr - (int32_t)sol__isqrt64(cr2 - (uint64_t)(dx * dx));
-        } else if (lx >= rect.w - cr) {
-            int64_t dx = (int64_t)lx - (int64_t)(rect.w - 1 - cr);
-            inset = cr - (int32_t)sol__isqrt64(cr2 - (uint64_t)(dx * dx));
-        }
+SOL_PRIVATE void sol__shadow_rows(int32_t y_start, int32_t y_end, void *user) {
+    const sol__shadow_ctx_t *ctx = (const sol__shadow_ctx_t *)user;
+    int32_t mid_span_x0 = SOL_MAX(ctx->core_x0, ctx->clip_r.x);
+    int32_t mid_span_x1 = SOL_MIN(ctx->core_x1, ctx->clip_r.x + ctx->clip_r.w - 1);
+    int32_t row;
+    int32_t col;
 
-        {
-            int32_t y0 = (int32_t)SOL_MAX((int64_t)rect.y + inset, (int64_t)r.y);
-            int32_t y1 =
-                (int32_t)SOL_MIN((int64_t)rect.y + rect.h - 1 - inset, (int64_t)r.y + r.h - 1);
-            if (y1 > y0) {
-                sol__stackblur_span(surf->pixels + (size_t)y0 * (size_t)surf->stride + (size_t)col,
-                                    y1 - y0 + 1, surf->stride, rad);
+    for (row = y_start; row < y_end; ++row) {
+        bool in_core_y =
+            (ctx->core_x0 <= ctx->core_x1) && (row >= ctx->core_y0 && row <= ctx->core_y1);
+
+        for (col = ctx->clip_r.x; col < ctx->clip_r.x + ctx->clip_r.w; ++col) {
+            if (ctx->core_x0 <= ctx->core_x1 && col == mid_span_x0 && mid_span_x0 <= mid_span_x1) {
+                if (in_core_y) {
+                    sol__hline_solid_clipped(ctx->surf, mid_span_x0, mid_span_x1, row, ctx->color);
+                } else {
+                    int32_t sd = sol__sdf_rounded_box_fp8(col, row, ctx->box.x, ctx->box.y,
+                                                          ctx->box.x + ctx->box.w,
+                                                          ctx->box.y + ctx->box.h, ctx->rad);
+                    if (sd <= -ctx->blur_fp8) {
+                        sol__hline_solid_clipped(ctx->surf, mid_span_x0, mid_span_x1, row,
+                                                 ctx->color);
+                    } else if (sd < ctx->blur_fp8) {
+                        uint64_t t256 =
+                            (uint64_t)((ctx->blur_fp8 - sd) * 256) / (uint64_t)(2 * ctx->blur_fp8);
+                        uint64_t smooth;
+                        uint8_t cov;
+                        uint32_t sa;
+                        if (t256 > 256u) {
+                            t256 = 256u;
+                        }
+                        smooth = (t256 * t256 * (768u - 2u * t256)) >> 16;
+                        cov = (smooth >= 255u) ? 255u : (uint8_t)smooth;
+                        sa = sol__div255(ctx->base_a * (uint32_t)cov);
+                        if (sa > 0u) {
+                            sol__hline_solid_clipped(ctx->surf, mid_span_x0, mid_span_x1, row,
+                                                     ctx->rgb | (sa << 24));
+                        }
+                    }
+                }
+                col = mid_span_x1;
+                continue;
+            }
+
+            {
+                int32_t sd = sol__sdf_rounded_box_fp8(col, row, ctx->box.x, ctx->box.y,
+                                                      ctx->box.x + ctx->box.w,
+                                                      ctx->box.y + ctx->box.h, ctx->rad);
+                if (sd <= -ctx->blur_fp8) {
+                    sol__plot_cov(ctx->surf, col, row, ctx->color, 255u);
+                } else if (sd < ctx->blur_fp8) {
+                    uint64_t t256 =
+                        (uint64_t)((ctx->blur_fp8 - sd) * 256) / (uint64_t)(2 * ctx->blur_fp8);
+                    uint64_t smooth;
+                    if (t256 > 256u) {
+                        t256 = 256u;
+                    }
+                    smooth = (t256 * t256 * (768u - 2u * t256)) >> 16;
+                    sol__plot_cov(ctx->surf, col, row, ctx->color,
+                                  (smooth >= 255u) ? 255u : (uint8_t)smooth);
+                }
             }
         }
     }
@@ -236,7 +367,7 @@ void sol_draw_box_shadow(sol_surface_t *surf, sol_rect_t rect, int32_t corner_ra
     sol_rect_t clip_r;
     int32_t rad;
     int32_t blur;
-    int64_t blur_fp8;
+    sol__shadow_ctx_t ctx;
 
     if (surf == NULL || surf->pixels == NULL || rect.w <= 0 || rect.h <= 0 ||
         SOL_COLOR_A(color) == 0u) {
@@ -262,75 +393,26 @@ void sol_draw_box_shadow(sol_surface_t *surf, sol_rect_t rect, int32_t corner_ra
         return;
     }
 
-    blur_fp8 = (int64_t)blur * 256;
-
     {
         int32_t edge_pad = SOL_MAX(rad, blur);
-        int32_t core_x0 = box.x + edge_pad;
-        int32_t core_x1 = box.x + box.w - 1 - edge_pad;
-        int32_t core_y0 = box.y + edge_pad;
-        int32_t core_y1 = box.y + box.h - 1 - edge_pad;
-        uint32_t base_a = SOL_COLOR_A(color);
-        uint32_t rgb = color & 0x00FFFFFFu;
-        int32_t row;
-        int32_t col;
+        ctx.surf = surf;
+        ctx.box = box;
+        ctx.clip_r = clip_r;
+        ctx.rad = rad;
+        ctx.blur_fp8 = (int64_t)blur * 256;
+        ctx.core_x0 = box.x + edge_pad;
+        ctx.core_x1 = box.x + box.w - 1 - edge_pad;
+        ctx.core_y0 = box.y + edge_pad;
+        ctx.core_y1 = box.y + box.h - 1 - edge_pad;
+        ctx.base_a = SOL_COLOR_A(color);
+        ctx.rgb = color & 0x00FFFFFFu;
+        ctx.color = color;
+    }
 
-        for (row = clip_r.y; row < clip_r.y + clip_r.h; ++row) {
-            bool in_core_y = (core_x0 <= core_x1) && (row >= core_y0 && row <= core_y1);
-            int32_t mid_span_x0 = SOL_MAX(core_x0, clip_r.x);
-            int32_t mid_span_x1 = SOL_MIN(core_x1, clip_r.x + clip_r.w - 1);
-
-            for (col = clip_r.x; col < clip_r.x + clip_r.w; ++col) {
-                /* Fast horizontal span across straight top/center/bottom regions (zero sqrt!) */
-                if (core_x0 <= core_x1 && col == mid_span_x0 && mid_span_x0 <= mid_span_x1) {
-                    if (in_core_y) {
-                        sol__hline_solid_clipped(surf, mid_span_x0, mid_span_x1, row, color);
-                    } else {
-                        int32_t sd = sol__sdf_rounded_box_fp8(col, row, box.x, box.y, box.x + box.w,
-                                                              box.y + box.h, rad);
-                        if (sd <= -blur_fp8) {
-                            sol__hline_solid_clipped(surf, mid_span_x0, mid_span_x1, row, color);
-                        } else if (sd < blur_fp8) {
-                            uint64_t t256 =
-                                (uint64_t)((blur_fp8 - sd) * 256) / (uint64_t)(2 * blur_fp8);
-                            uint64_t smooth;
-                            uint8_t cov;
-                            uint32_t sa;
-                            if (t256 > 256u) {
-                                t256 = 256u;
-                            }
-                            smooth = (t256 * t256 * (768u - 2u * t256)) >> 16;
-                            cov = (smooth >= 255u) ? 255u : (uint8_t)smooth;
-                            sa = sol__div255(base_a * (uint32_t)cov);
-                            if (sa > 0u) {
-                                sol__hline_solid_clipped(surf, mid_span_x0, mid_span_x1, row,
-                                                         rgb | (sa << 24));
-                            }
-                        }
-                    }
-                    col = mid_span_x1;
-                    continue;
-                }
-
-                {
-                    int32_t sd = sol__sdf_rounded_box_fp8(col, row, box.x, box.y, box.x + box.w,
-                                                          box.y + box.h, rad);
-                    if (sd <= -blur_fp8) {
-                        sol__plot_cov(surf, col, row, color, 255u);
-                    } else if (sd < blur_fp8) {
-                        uint64_t t256 =
-                            (uint64_t)((blur_fp8 - sd) * 256) / (uint64_t)(2 * blur_fp8);
-                        uint64_t smooth;
-                        if (t256 > 256u) {
-                            t256 = 256u;
-                        }
-                        smooth = (t256 * t256 * (768u - 2u * t256)) >> 16;
-                        sol__plot_cov(surf, col, row, color,
-                                      (smooth >= 255u) ? 255u : (uint8_t)smooth);
-                    }
-                }
-            }
-        }
+    if ((int64_t)clip_r.w * (int64_t)clip_r.h >= 98304) {
+        sol_mt_parallel_for(clip_r.y, clip_r.y + clip_r.h, 8, sol__shadow_rows, &ctx);
+    } else {
+        sol__shadow_rows(clip_r.y, clip_r.y + clip_r.h, &ctx);
     }
 }
 

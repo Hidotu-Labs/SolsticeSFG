@@ -116,6 +116,13 @@ sol_image_format_t sol_image_detect(const uint8_t *data, size_t size) {
         data[4] == 0x0Du && data[5] == 0x0Au && data[6] == 0x1Au && data[7] == 0x0Au) {
         return SOL_IMG_PNG;
     }
+    if (size >= 14u &&
+        (SOL_MEMCMP(data, "GIF87a", 6u) == 0 || SOL_MEMCMP(data, "GIF89a", 6u) == 0)) {
+        return SOL_IMG_GIF;
+    }
+    if (size >= 3u && data[0] == 0xFFu && data[1] == 0xD8u && data[2] == 0xFFu) {
+        return SOL_IMG_JPEG;
+    }
     if (size >= 14u && data[0] == 'q' && data[1] == 'o' && data[2] == 'i' && data[3] == 'f') {
         return SOL_IMG_QOI;
     }
@@ -126,6 +133,19 @@ sol_image_format_t sol_image_detect(const uint8_t *data, size_t size) {
         (data[2] == ' ' || data[2] == '\t' || data[2] == '\n' || data[2] == '\r' ||
          data[2] == '#')) {
         return SOL_IMG_PPM;
+    }
+    if (size >= 22u && data[0] == 0u && data[1] == 0u &&
+        ((data[2] == 1u && data[3] == 0u) || (data[2] == 2u && data[3] == 0u))) {
+        uint16_t cnt = sol__read_le16(data + 4);
+        size_t dir_end = 6u + (size_t)cnt * 16u;
+        if (cnt >= 1u && cnt <= 256u && dir_end <= size) {
+            uint32_t len = sol__read_le32(data + 14);
+            uint32_t off = sol__read_le32(data + 18);
+            if (len > 0u && (size_t)off >= dir_end && (size_t)off < size &&
+                (size_t)len <= size - (size_t)off) {
+                return SOL_IMG_ICO;
+            }
+        }
     }
     if (size >= 44u && SOL_MEMCMP(data + size - 18u, "TRUEVISION-XFILE.", 17u) == 0) {
         return SOL_IMG_TGA;
@@ -1046,6 +1066,369 @@ sol_status_t sol_image_encode_qoi(const sol_surface_t *surf, uint8_t *out_buf, s
     }
 }
 
+/* ============================================================================
+ * ICO / CUR Decoder (Embedded PNG & 1/4/8/24/32-bit DIB with AND Mask)
+ * ============================================================================ */
+
+SOL_PRIVATE int32_t sol__ico_pick_best(const uint8_t *data, size_t size, uint16_t count,
+                                       int32_t preferred_size) {
+    size_t dir_end = 6u + (size_t)count * 16u;
+    int32_t best = -1;
+    int32_t best_score = INT32_MIN;
+    uint16_t i;
+
+    for (i = 0u; i < count; ++i) {
+        const uint8_t *ent = data + 6u + (size_t)i * 16u;
+        uint32_t elen = sol__read_le32(ent + 8u);
+        uint32_t eoff = sol__read_le32(ent + 12u);
+        int32_t w;
+        int32_t h;
+        int32_t dim;
+        int32_t bpp;
+        int32_t score;
+
+        if (elen == 0u || (size_t)eoff < dir_end || (size_t)eoff >= size ||
+            (size_t)elen > size - (size_t)eoff) {
+            continue;
+        }
+        w = (ent[0] == 0u) ? 256 : (int32_t)ent[0];
+        h = (ent[1] == 0u) ? 256 : (int32_t)ent[1];
+        dim = (w > h) ? w : h;
+        bpp = (int32_t)sol__read_le16(ent + 6u);
+        if (preferred_size <= 0) {
+            score = dim * 100 + bpp;
+        } else if (dim >= preferred_size) {
+            score = 100000 - (dim - preferred_size) * 100 + bpp;
+        } else {
+            score = dim * 100 + bpp;
+        }
+        if (score > best_score) {
+            best_score = score;
+            best = (int32_t)i;
+        }
+    }
+    return best;
+}
+
+SOL_PRIVATE sol_status_t sol__ico_decode_dib(sol_image_t *img, const uint8_t *dib, size_t dib_len,
+                                             sol_arena_t *arena) {
+    uint32_t hdr_size;
+    int32_t w;
+    int32_t raw_h;
+    int32_t h;
+    bool top_down;
+    uint16_t planes;
+    uint16_t bpp;
+    uint32_t comp;
+    uint32_t colors_used;
+    size_t pal_off;
+    size_t pal_count = 0u;
+    size_t xor_off;
+    size_t xor_stride;
+    size_t xor_bytes;
+    size_t and_off;
+    size_t and_stride;
+    size_t and_bytes;
+    bool has_and = false;
+    uint32_t *px;
+    int32_t y;
+    int32_t x;
+    bool any_alpha = false;
+
+    if (dib_len < 40u) {
+        return SOL_ERR_INVALID_ARG;
+    }
+    hdr_size = sol__read_le32(dib);
+    w = (int32_t)sol__read_le32(dib + 4);
+    raw_h = (int32_t)sol__read_le32(dib + 8);
+    planes = sol__read_le16(dib + 12);
+    bpp = sol__read_le16(dib + 14);
+    comp = sol__read_le32(dib + 16);
+    colors_used = sol__read_le32(dib + 32);
+
+    if (hdr_size < 40u || hdr_size > dib_len || w <= 0 || w > SOL_IMG_MAX_DIM || raw_h == 0 ||
+        raw_h == INT32_MIN || (planes != 0u && planes != 1u) || comp != 0u) {
+        return SOL_ERR_INVALID_ARG;
+    }
+    top_down = (raw_h < 0);
+    h = top_down ? (-raw_h / 2) : (raw_h / 2);
+    if (h <= 0 || h > SOL_IMG_MAX_DIM) {
+        return SOL_ERR_INVALID_ARG;
+    }
+    if (bpp != 1u && bpp != 4u && bpp != 8u && bpp != 24u && bpp != 32u) {
+        return SOL_ERR_INVALID_ARG;
+    }
+
+    pal_off = (size_t)hdr_size;
+    if (bpp <= 8u) {
+        uint32_t max_pal = 1u << bpp;
+        pal_count =
+            (colors_used > 0u && colors_used <= max_pal) ? (size_t)colors_used : (size_t)max_pal;
+        if (pal_count * 4u > dib_len - pal_off) {
+            return SOL_ERR_INVALID_ARG;
+        }
+    }
+
+    xor_off = pal_off + pal_count * 4u;
+    xor_stride = ((((size_t)w * (size_t)bpp) + 31u) / 32u) * 4u;
+    if (sol__mul_overflow_sz(xor_stride, (size_t)h, &xor_bytes) || xor_bytes > dib_len - xor_off) {
+        return SOL_ERR_INVALID_ARG;
+    }
+
+    and_off = xor_off + xor_bytes;
+    and_stride = (((size_t)w + 31u) / 32u) * 4u;
+    if (!sol__mul_overflow_sz(and_stride, (size_t)h, &and_bytes) &&
+        and_bytes <= dib_len - and_off) {
+        has_and = true;
+    }
+
+    px = sol__img_alloc_pixels(img, w, h, arena);
+    if (px == NULL) {
+        return SOL_ERR_OUT_OF_BOUNDS;
+    }
+
+    for (y = 0; y < h; ++y) {
+        int32_t dst_y = top_down ? y : (h - 1 - y);
+        const uint8_t *s_row = dib + xor_off + (size_t)y * xor_stride;
+        const uint8_t *m_row = has_and ? (dib + and_off + (size_t)y * and_stride) : NULL;
+        uint32_t *d_row = px + (size_t)dst_y * (size_t)w;
+
+        for (x = 0; x < w; ++x) {
+            uint8_t a = 255u;
+            uint8_t r = 0u;
+            uint8_t g = 0u;
+            uint8_t b = 0u;
+
+            if (bpp == 32u) {
+                b = s_row[x * 4 + 0];
+                g = s_row[x * 4 + 1];
+                r = s_row[x * 4 + 2];
+                a = s_row[x * 4 + 3];
+                if (a != 0u) {
+                    any_alpha = true;
+                }
+            } else if (bpp == 24u) {
+                b = s_row[x * 3 + 0];
+                g = s_row[x * 3 + 1];
+                r = s_row[x * 3 + 2];
+            } else {
+                uint32_t idx = 0u;
+                if (bpp == 8u) {
+                    idx = (uint32_t)s_row[x];
+                } else if (bpp == 4u) {
+                    idx = ((x & 1) == 0) ? ((uint32_t)s_row[x >> 1] >> 4)
+                                         : ((uint32_t)s_row[x >> 1] & 0x0Fu);
+                } else {
+                    idx = ((uint32_t)s_row[x >> 3] >> (7 - (x & 7))) & 1u;
+                }
+                if ((size_t)idx < pal_count) {
+                    const uint8_t *pc = dib + pal_off + (size_t)idx * 4u;
+                    b = pc[0];
+                    g = pc[1];
+                    r = pc[2];
+                }
+            }
+
+            if (bpp != 32u && m_row != NULL) {
+                uint8_t mask_bit = (m_row[x >> 3] >> (7 - (x & 7))) & 1u;
+                a = mask_bit ? 0u : 255u;
+            }
+            d_row[x] = SOL_ARGB(a, r, g, b);
+        }
+    }
+
+    /* 32-bit ICO with all-zero embedded alpha falls back to AND mask or opaque */
+    if (bpp == 32u && !any_alpha) {
+        for (y = 0; y < h; ++y) {
+            int32_t dst_y = top_down ? y : (h - 1 - y);
+            const uint8_t *m_row = has_and ? (dib + and_off + (size_t)y * and_stride) : NULL;
+            uint32_t *d_row = px + (size_t)dst_y * (size_t)w;
+            for (x = 0; x < w; ++x) {
+                uint8_t a = 255u;
+                if (m_row != NULL) {
+                    uint8_t mask_bit = (m_row[x >> 3] >> (7 - (x & 7))) & 1u;
+                    a = mask_bit ? 0u : 255u;
+                }
+                d_row[x] = (d_row[x] & 0x00FFFFFFu) | ((uint32_t)a << 24);
+            }
+        }
+    }
+
+    return SOL_OK;
+}
+
+sol_status_t sol_image_load_ico_mem(sol_image_t *img, const uint8_t *data, size_t size,
+                                    int32_t preferred_size, sol_arena_t *arena) {
+    uint16_t type;
+    uint16_t count;
+    int32_t best;
+    const uint8_t *ent;
+    uint32_t elen;
+    uint32_t eoff;
+    const uint8_t *payload;
+
+    if (img == NULL || data == NULL || size < 22u) {
+        return SOL_ERR_INVALID_ARG;
+    }
+    SOL_MEMSET(img, 0, sizeof(*img));
+
+    type = sol__read_le16(data + 2);
+    count = sol__read_le16(data + 4);
+    if (data[0] != 0u || data[1] != 0u || (type != 1u && type != 2u) || count == 0u ||
+        count > 256u || 6u + (size_t)count * 16u > size) {
+        return SOL_ERR_INVALID_ARG;
+    }
+
+    best = sol__ico_pick_best(data, size, count, preferred_size);
+    if (best < 0) {
+        return SOL_ERR_INVALID_ARG;
+    }
+
+    ent = data + 6u + (size_t)best * 16u;
+    elen = sol__read_le32(ent + 8u);
+    eoff = sol__read_le32(ent + 12u);
+    payload = data + (size_t)eoff;
+
+    if (elen >= 8u && payload[0] == 0x89u && payload[1] == 'P' && payload[2] == 'N' &&
+        payload[3] == 'G' && payload[4] == 0x0Du && payload[5] == 0x0Au && payload[6] == 0x1Au &&
+        payload[7] == 0x0Au) {
+        return sol_image_load_png_mem(img, payload, (size_t)elen, arena);
+    }
+    return sol__ico_decode_dib(img, payload, (size_t)elen, arena);
+}
+
+/* ============================================================================
+ * Header-Only Metadata Probe (Zero Decode / Zero Allocation)
+ * ============================================================================ */
+
+sol_status_t sol_image_probe_mem(sol_image_info_t *out_info, const uint8_t *data, size_t size) {
+    sol_image_format_t fmt;
+
+    if (out_info == NULL || data == NULL || size < 3u) {
+        return SOL_ERR_INVALID_ARG;
+    }
+    SOL_MEMSET(out_info, 0, sizeof(*out_info));
+
+    fmt = sol_image_detect(data, size);
+    if (fmt == SOL_IMG_UNKNOWN) {
+        return SOL_ERR_INVALID_ARG;
+    }
+
+    out_info->format = fmt;
+    out_info->frame_count = 1u;
+
+    switch (fmt) {
+    case SOL_IMG_PNG: {
+        uint8_t bit_depth;
+        uint8_t color_type;
+        if (size < 26u || SOL_MEMCMP(data + 12, "IHDR", 4u) != 0) {
+            return SOL_ERR_INVALID_ARG;
+        }
+        out_info->width = (int32_t)sol__read_be32(data + 16);
+        out_info->height = (int32_t)sol__read_be32(data + 20);
+        bit_depth = data[24];
+        color_type = data[25];
+        if (color_type == 6u) {
+            out_info->bits_per_pixel = (int32_t)bit_depth * 4;
+            out_info->has_alpha = true;
+        } else if (color_type == 4u) {
+            out_info->bits_per_pixel = (int32_t)bit_depth * 2;
+            out_info->has_alpha = true;
+        } else if (color_type == 2u) {
+            out_info->bits_per_pixel = (int32_t)bit_depth * 3;
+            out_info->has_alpha = false;
+        } else {
+            out_info->bits_per_pixel = (int32_t)bit_depth;
+            out_info->has_alpha = false;
+        }
+        break;
+    }
+
+    case SOL_IMG_GIF:
+        return sol__gif_probe(out_info, data, size);
+    case SOL_IMG_JPEG:
+        return sol__jpeg_probe(out_info, data, size);
+
+    case SOL_IMG_QOI:
+        if (size < 14u) {
+            return SOL_ERR_INVALID_ARG;
+        }
+        out_info->width = (int32_t)sol__read_be32(data + 4);
+        out_info->height = (int32_t)sol__read_be32(data + 8);
+        out_info->bits_per_pixel = (int32_t)data[12] * 8;
+        out_info->has_alpha = (data[12] == 4u);
+        break;
+
+    case SOL_IMG_BMP: {
+        int32_t raw_h;
+        if (size < 30u || sol__read_le32(data + 14) < 40u) {
+            return SOL_ERR_INVALID_ARG;
+        }
+        out_info->width = (int32_t)sol__read_le32(data + 18);
+        raw_h = (int32_t)sol__read_le32(data + 22);
+        if (raw_h == 0 || raw_h == INT32_MIN) {
+            return SOL_ERR_INVALID_ARG;
+        }
+        out_info->height = (raw_h < 0) ? -raw_h : raw_h;
+        out_info->bits_per_pixel = (int32_t)sol__read_le16(data + 28);
+        out_info->has_alpha = (out_info->bits_per_pixel == 32);
+        break;
+    }
+
+    case SOL_IMG_PPM: {
+        uint8_t magic = data[1];
+        size_t pos = 2u;
+        int32_t w = 0;
+        int32_t h = 0;
+        if (!sol__pnm_read_int(data, size, &pos, &w) || !sol__pnm_read_int(data, size, &pos, &h)) {
+            return SOL_ERR_INVALID_ARG;
+        }
+        out_info->width = w;
+        out_info->height = h;
+        out_info->bits_per_pixel =
+            (magic == '1' || magic == '4') ? 1 : ((magic == '2' || magic == '5') ? 8 : 24);
+        out_info->has_alpha = false;
+        break;
+    }
+
+    case SOL_IMG_TGA:
+        if (size < 18u) {
+            return SOL_ERR_INVALID_ARG;
+        }
+        out_info->width = (int32_t)sol__read_le16(data + 12);
+        out_info->height = (int32_t)sol__read_le16(data + 14);
+        out_info->bits_per_pixel = (int32_t)data[16];
+        out_info->has_alpha = (data[16] == 32u) || ((data[17] & 0x0Fu) > 0u);
+        break;
+
+    case SOL_IMG_ICO: {
+        uint16_t count = sol__read_le16(data + 4);
+        int32_t best = sol__ico_pick_best(data, size, count, 0);
+        const uint8_t *ent;
+        if (best < 0) {
+            return SOL_ERR_INVALID_ARG;
+        }
+        ent = data + 6u + (size_t)best * 16u;
+        out_info->width = (ent[0] == 0u) ? 256 : (int32_t)ent[0];
+        out_info->height = (ent[1] == 0u) ? 256 : (int32_t)ent[1];
+        out_info->bits_per_pixel = (int32_t)sol__read_le16(ent + 6u);
+        out_info->has_alpha = true;
+        out_info->frame_count = (uint32_t)count;
+        break;
+    }
+
+    default:
+        return SOL_ERR_INVALID_ARG;
+    }
+
+    if (out_info->width <= 0 || out_info->height <= 0 || out_info->width > SOL_IMG_MAX_DIM ||
+        out_info->height > SOL_IMG_MAX_DIM) {
+        SOL_MEMSET(out_info, 0, sizeof(*out_info));
+        return SOL_ERR_INVALID_ARG;
+    }
+    return SOL_OK;
+}
+
 sol_status_t sol_image_load_mem(sol_image_t *img, const uint8_t *data, size_t size,
                                 sol_arena_t *arena) {
     sol_image_format_t fmt = sol_image_detect(data, size);
@@ -1053,6 +1436,8 @@ sol_status_t sol_image_load_mem(sol_image_t *img, const uint8_t *data, size_t si
     switch (fmt) {
     case SOL_IMG_PNG:
         return sol_image_load_png_mem(img, data, size, arena);
+    case SOL_IMG_GIF:
+        return sol_image_load_gif_mem(img, data, size, arena);
     case SOL_IMG_QOI:
         return sol_image_load_qoi_mem(img, data, size, arena);
     case SOL_IMG_BMP:
@@ -1061,6 +1446,10 @@ sol_status_t sol_image_load_mem(sol_image_t *img, const uint8_t *data, size_t si
         return sol_image_load_ppm_mem(img, data, size, arena);
     case SOL_IMG_TGA:
         return sol_image_load_tga_mem(img, data, size, arena);
+    case SOL_IMG_ICO:
+        return sol_image_load_ico_mem(img, data, size, 0, arena);
+    case SOL_IMG_JPEG:
+        return sol_image_load_jpeg_mem(img, data, size, arena);
     default:
         return sol_image_load_tga_mem(img, data, size, arena);
     }
@@ -1101,7 +1490,7 @@ sol_status_t sol_image_load_file(sol_image_t *img, const char *path, sol_arena_t
         return SOL_ERR_INVALID_ARG;
     }
 
-    fp = sol__img_fopen(path, true);
+    fp = sol__img_fopen(path, false);
     if (fp == NULL) {
         return SOL_ERR_INVALID_ARG;
     }
@@ -1133,6 +1522,26 @@ sol_status_t sol_image_load_file(sol_image_t *img, const char *path, sol_arena_t
     return st;
 }
 
+sol_status_t sol_image_probe_file(sol_image_info_t *out_info, const char *path) {
+    FILE *fp;
+    uint8_t hdr[4096];
+    size_t read_sz;
+
+    if (out_info == NULL || path == NULL) {
+        return SOL_ERR_INVALID_ARG;
+    }
+    fp = sol__img_fopen(path, false);
+    if (fp == NULL) {
+        return SOL_ERR_INVALID_ARG;
+    }
+    read_sz = fread(hdr, 1u, sizeof(hdr), fp);
+    fclose(fp);
+    if (read_sz == 0u) {
+        return SOL_ERR_INVALID_ARG;
+    }
+    return sol_image_probe_mem(out_info, hdr, read_sz);
+}
+
 sol_status_t sol_image_save_file(const sol_surface_t *surf, const char *path,
                                  sol_image_format_t fmt) {
     size_t needed = 0u;
@@ -1161,6 +1570,12 @@ sol_status_t sol_image_save_file(const sol_surface_t *surf, const char *path,
     case SOL_IMG_PNG:
         st = sol_image_encode_png(surf, NULL, 0u, &needed);
         break;
+    case SOL_IMG_GIF:
+        st = sol_image_encode_gif(surf, NULL, 0u, &needed);
+        break;
+    case SOL_IMG_JPEG:
+        st = sol_image_encode_jpeg(surf, 85, NULL, 0u, &needed);
+        break;
     default:
         return SOL_ERR_INVALID_ARG;
     }
@@ -1188,6 +1603,12 @@ sol_status_t sol_image_save_file(const sol_surface_t *surf, const char *path,
         break;
     case SOL_IMG_PNG:
         st = sol_image_encode_png(surf, buf, needed, &written);
+        break;
+    case SOL_IMG_GIF:
+        st = sol_image_encode_gif(surf, buf, needed, &written);
+        break;
+    case SOL_IMG_JPEG:
+        st = sol_image_encode_jpeg(surf, 85, buf, needed, &written);
         break;
     default:
         st = SOL_ERR_INVALID_ARG;

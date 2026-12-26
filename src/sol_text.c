@@ -255,7 +255,8 @@ SOL_PRIVATE sol_color_t sol__eval_text_color(const sol_text_style_t *style, int3
     }
 }
 
-SOL_PRIVATE void sol__draw_glyph_styled(sol_surface_t *surf, int32_t gx, int32_t gy,
+SOL_PRIVATE void sol__draw_glyph_styled(sol_surface_t *surf, sol_cmd_list_t *cmds,
+                                        const sol_font_t *owner, int32_t gx, int32_t gy,
                                         const sol_glyph_bitmap_t *g, int32_t scale,
                                         const sol_text_style_t *style, int32_t grad_x0,
                                         int32_t grad_w, int32_t grad_y0, int32_t grad_h,
@@ -267,12 +268,44 @@ SOL_PRIVATE void sol__draw_glyph_styled(sol_surface_t *surf, int32_t gx, int32_t
     int32_t w_draw = w_sc + (is_bold ? 1 : 0);
     int32_t r;
 
+    if (cmds != NULL) {
+        const uint8_t *atlas_px = NULL;
+        int32_t aw = 0;
+        int32_t ah = 0;
+        uint32_t aver = 0u;
+        sol_color_t col = sol__eval_text_color(style, gx + w_sc / 2, gy + h_sc / 2, grad_x0, grad_w,
+                                               grad_y0, grad_h, override_color);
+
+        if (!g->is_1bpp && scale == 1 && !is_italic &&
+            sol_font_get_atlas(owner, &atlas_px, &aw, &ah, &aver) && g->pixels >= atlas_px &&
+            g->pixels < atlas_px + (size_t)aw * (size_t)ah) {
+            size_t off = (size_t)(g->pixels - atlas_px);
+            int32_t ax = (int32_t)(off % (size_t)aw);
+            int32_t ay = (int32_t)(off / (size_t)aw);
+            uint64_t tex_id = ((uint64_t)(uintptr_t)atlas_px) ^ ((uint64_t)aver << 48);
+            sol_cmd_alpha_mask(cmds, gx, gy, atlas_px, aw, ah, aw,
+                               SOL_RECT(ax, ay, g->width, g->height), col, tex_id);
+            if (is_bold) {
+                sol_cmd_alpha_mask(cmds, gx + 1, gy, atlas_px, aw, ah, aw,
+                                   SOL_RECT(ax, ay, g->width, g->height), col, tex_id);
+            }
+            return;
+        }
+
+        if (!g->is_1bpp && scale == 1 && !is_italic) {
+            sol_cmd_alpha_mask(cmds, gx, gy, g->pixels, g->width, g->height, g->pitch,
+                               SOL_RECT(0, 0, g->width, g->height), col,
+                               (uint64_t)(uintptr_t)g->pixels);
+            return;
+        }
+    }
+
     for (r = 0; r < h_sc; ++r) {
         int32_t py = gy + r;
         int32_t shear_x = is_italic ? ((h_sc - 1 - r) / 4) : 0;
         int32_t c;
 
-        if (py < surf->clip.y || py >= surf->clip.y + surf->clip.h) {
+        if (surf != NULL && (py < surf->clip.y || py >= surf->clip.y + surf->clip.h)) {
             continue;
         }
 
@@ -292,13 +325,20 @@ SOL_PRIVATE void sol__draw_glyph_styled(sol_surface_t *surf, int32_t gx, int32_t
             }
 
             px = gx + c + shear_x;
-            if (px < surf->clip.x || px >= surf->clip.x + surf->clip.w) {
-                continue;
-            }
-
             col = sol__eval_text_color(style, px, py, grad_x0, grad_w, grad_y0, grad_h,
                                        override_color);
-            sol__plot_cov(surf, px, py, col, cov);
+            if (cmds != NULL) {
+                uint32_t sa = sol__div255((uint32_t)SOL_COLOR_A(col) * (uint32_t)cov);
+                if (sa > 0u) {
+                    sol_cmd_fill_rect(cmds, SOL_RECT(px, py, 1, 1),
+                                      (col & 0x00FFFFFFu) | (sa << 24));
+                }
+            } else if (surf != NULL) {
+                if (px < surf->clip.x || px >= surf->clip.x + surf->clip.w) {
+                    continue;
+                }
+                sol__plot_cov(surf, px, py, col, cov);
+            }
         }
     }
 }
@@ -310,13 +350,13 @@ typedef enum sol__text_pass {
     SOL__PASS_FILL
 } sol__text_pass_t;
 
-SOL_PRIVATE void sol__render_line_pass(sol_surface_t *surf, sol_font_t *font, const char *utf8_base,
-                                       const char *line_start, const char *line_end,
-                                       bool append_ellipsis, int32_t x0, int32_t line_y,
-                                       int32_t line_w, int32_t ascent, int32_t line_h,
-                                       int32_t box_y, int32_t box_h, int32_t target_px,
-                                       int32_t space_adv, const sol_text_style_t *style,
-                                       sol__text_pass_t pass) {
+SOL_PRIVATE void sol__render_line_pass(sol_surface_t *surf, sol_cmd_list_t *cmds, sol_font_t *font,
+                                       const char *utf8_base, const char *line_start,
+                                       const char *line_end, bool append_ellipsis, int32_t x0,
+                                       int32_t line_y, int32_t line_w, int32_t ascent,
+                                       int32_t line_h, int32_t box_y, int32_t box_h,
+                                       int32_t target_px, int32_t space_adv,
+                                       const sol_text_style_t *style, sol__text_pass_t pass) {
     const char *cur = line_start;
     int32_t pen_x = x0;
     int32_t baseline_y = line_y + ascent;
@@ -328,6 +368,7 @@ SOL_PRIVATE void sol__render_line_pass(sol_surface_t *surf, sol_font_t *font, co
         const char *char_start = cur;
         uint32_t cp = 0u;
         sol_glyph_bitmap_t g;
+        const sol_font_t *owner = font;
         int32_t sc = 1;
         int32_t kern = 0;
         int32_t adv = 0;
@@ -339,7 +380,6 @@ SOL_PRIVATE void sol__render_line_pass(sol_surface_t *surf, sol_font_t *font, co
         if (!did_ellipsis && sol_utf8_next(&cur, line_end, &cp)) {
             byte_idx = (size_t)(char_start - utf8_base);
         } else if (append_ellipsis && !did_ellipsis) {
-            /* Emit 3 dots via '.' glyph */
             did_ellipsis = true;
             cp = '.';
             byte_idx = (size_t)(line_end - utf8_base);
@@ -350,6 +390,7 @@ SOL_PRIVATE void sol__render_line_pass(sol_surface_t *surf, sol_font_t *font, co
         if (did_ellipsis) {
             int dot;
             for (dot = 0; dot < 3; ++dot) {
+                sol_font_lookup_glyph_sized(font, '.', target_px, &g, &owner);
                 sol__text_lookup_cp(font, '.', prev_cp, target_px, space_adv, &g, &sc, &kern, &adv,
                                     &has_px);
                 pen_x += kern + ((glyphs > 0u) ? style->letter_spacing : 0);
@@ -357,9 +398,9 @@ SOL_PRIVATE void sol__render_line_pass(sol_surface_t *surf, sol_font_t *font, co
                     gx = pen_x + g.bearing_x * sc;
                     gy = baseline_y - g.bearing_y * sc;
                     if (pass == SOL__PASS_SHADOW) {
-                        sol__draw_glyph_styled(surf, gx + style->shadow_x, gy + style->shadow_y, &g,
-                                               sc, style, x0, line_w, box_y, box_h,
-                                               style->shadow_color);
+                        sol__draw_glyph_styled(surf, cmds, owner, gx + style->shadow_x,
+                                               gy + style->shadow_y, &g, sc, style, x0, line_w,
+                                               box_y, box_h, style->shadow_color);
                     } else if (pass == SOL__PASS_OUTLINE) {
                         int32_t r = (style->outline_px > 3) ? 3 : style->outline_px;
                         int32_t dy;
@@ -367,15 +408,15 @@ SOL_PRIVATE void sol__render_line_pass(sol_surface_t *surf, sol_font_t *font, co
                         for (dy = -r; dy <= r; ++dy) {
                             for (dx = -r; dx <= r; ++dx) {
                                 if ((dx != 0 || dy != 0) && (dx * dx + dy * dy <= r * r + 1)) {
-                                    sol__draw_glyph_styled(surf, gx + dx, gy + dy, &g, sc, style,
-                                                           x0, line_w, box_y, box_h,
+                                    sol__draw_glyph_styled(surf, cmds, owner, gx + dx, gy + dy, &g,
+                                                           sc, style, x0, line_w, box_y, box_h,
                                                            style->outline_color);
                                 }
                             }
                         }
                     } else if (pass == SOL__PASS_FILL) {
-                        sol__draw_glyph_styled(surf, gx, gy, &g, sc, style, x0, line_w, box_y,
-                                               box_h, 0u);
+                        sol__draw_glyph_styled(surf, cmds, owner, gx, gy, &g, sc, style, x0, line_w,
+                                               box_y, box_h, 0u);
                     }
                 }
                 pen_x += adv;
@@ -385,22 +426,28 @@ SOL_PRIVATE void sol__render_line_pass(sol_surface_t *surf, sol_font_t *font, co
             break;
         }
 
+        sol_font_lookup_glyph_sized(font, cp, target_px, &g, &owner);
         sol__text_lookup_cp(font, cp, prev_cp, target_px, space_adv, &g, &sc, &kern, &adv, &has_px);
         pen_x += kern + ((glyphs > 0u) ? style->letter_spacing : 0);
 
         if (pass == SOL__PASS_SELECTION) {
             if (SOL_COLOR_A(style->selection_bg) > 0u && style->sel_start < style->sel_end &&
                 byte_idx >= style->sel_start && byte_idx < style->sel_end) {
-                sol_fill_rect(surf, SOL_RECT(pen_x, line_y, adv + style->letter_spacing, line_h),
-                              style->selection_bg);
+                sol_rect_t sel_r = SOL_RECT(pen_x, line_y, adv + style->letter_spacing, line_h);
+                if (cmds != NULL) {
+                    sol_cmd_fill_rect(cmds, sel_r, style->selection_bg);
+                } else {
+                    sol_fill_rect(surf, sel_r, style->selection_bg);
+                }
             }
         } else if (has_px) {
             gx = pen_x + g.bearing_x * sc;
             gy = baseline_y - g.bearing_y * sc;
 
             if (pass == SOL__PASS_SHADOW) {
-                sol__draw_glyph_styled(surf, gx + style->shadow_x, gy + style->shadow_y, &g, sc,
-                                       style, x0, line_w, box_y, box_h, style->shadow_color);
+                sol__draw_glyph_styled(surf, cmds, owner, gx + style->shadow_x,
+                                       gy + style->shadow_y, &g, sc, style, x0, line_w, box_y,
+                                       box_h, style->shadow_color);
             } else if (pass == SOL__PASS_OUTLINE) {
                 int32_t r = (style->outline_px > 3) ? 3 : style->outline_px;
                 int32_t dy;
@@ -408,13 +455,15 @@ SOL_PRIVATE void sol__render_line_pass(sol_surface_t *surf, sol_font_t *font, co
                 for (dy = -r; dy <= r; ++dy) {
                     for (dx = -r; dx <= r; ++dx) {
                         if ((dx != 0 || dy != 0) && (dx * dx + dy * dy <= r * r + 1)) {
-                            sol__draw_glyph_styled(surf, gx + dx, gy + dy, &g, sc, style, x0,
-                                                   line_w, box_y, box_h, style->outline_color);
+                            sol__draw_glyph_styled(surf, cmds, owner, gx + dx, gy + dy, &g, sc,
+                                                   style, x0, line_w, box_y, box_h,
+                                                   style->outline_color);
                         }
                     }
                 }
             } else if (pass == SOL__PASS_FILL) {
-                sol__draw_glyph_styled(surf, gx, gy, &g, sc, style, x0, line_w, box_y, box_h, 0u);
+                sol__draw_glyph_styled(surf, cmds, owner, gx, gy, &g, sc, style, x0, line_w, box_y,
+                                       box_h, 0u);
             }
         }
 
@@ -429,13 +478,21 @@ SOL_PRIVATE void sol__render_line_pass(sol_surface_t *surf, sol_font_t *font, co
             int32_t uy = baseline_y + SOL_MAX(1, target_px / 10);
             sol_color_t ucol =
                 sol__eval_text_color(style, x0 + line_w / 2, uy, x0, line_w, box_y, box_h, 0u);
-            sol_fill_rect(surf, SOL_RECT(x0, uy, line_w, bar_h), ucol);
+            if (cmds != NULL) {
+                sol_cmd_fill_rect(cmds, SOL_RECT(x0, uy, line_w, bar_h), ucol);
+            } else {
+                sol_fill_rect(surf, SOL_RECT(x0, uy, line_w, bar_h), ucol);
+            }
         }
         if ((style->flags & SOL_TEXT_STRIKETHROUGH) != 0u) {
             int32_t sy = baseline_y - (ascent / 3);
             sol_color_t scol =
                 sol__eval_text_color(style, x0 + line_w / 2, sy, x0, line_w, box_y, box_h, 0u);
-            sol_fill_rect(surf, SOL_RECT(x0, sy, line_w, bar_h), scol);
+            if (cmds != NULL) {
+                sol_cmd_fill_rect(cmds, SOL_RECT(x0, sy, line_w, bar_h), scol);
+            } else {
+                sol_fill_rect(surf, SOL_RECT(x0, sy, line_w, bar_h), scol);
+            }
         }
     }
 }
@@ -570,9 +627,10 @@ void sol_text_draw(sol_surface_t *surf, sol_font_t *font, int32_t x, int32_t y, 
         utf8, byte_len, style, SOL_ALIGN_LEFT, SOL_VALIGN_TOP, SOL_WRAP_NONE);
 }
 
-void sol_text_draw_box(sol_surface_t *surf, sol_font_t *font, sol_rect_t box, const char *utf8,
-                       size_t byte_len, const sol_text_style_t *style, sol_text_align_t align,
-                       sol_text_valign_t valign, sol_text_wrap_t wrap) {
+SOL_PRIVATE void sol__text_emit_box(sol_surface_t *surf, sol_cmd_list_t *cmds, sol_font_t *font,
+                                    sol_rect_t box, const char *utf8, size_t byte_len,
+                                    const sol_text_style_t *style, sol_text_align_t align,
+                                    sol_text_valign_t valign, sol_text_wrap_t wrap) {
     sol_text_style_t def_st;
     const sol_text_style_t *st;
     const char *str_end;
@@ -588,8 +646,8 @@ void sol_text_draw_box(sol_surface_t *surf, sol_font_t *font, sol_rect_t box, co
     int32_t max_lines;
     int32_t line_idx = 0;
 
-    if (surf == NULL || surf->pixels == NULL || font == NULL || utf8 == NULL || box.w <= 0 ||
-        box.h <= 0) {
+    if ((surf == NULL && cmds == NULL) || (surf != NULL && surf->pixels == NULL) || font == NULL ||
+        utf8 == NULL || box.w <= 0 || box.h <= 0) {
         return;
     }
 
@@ -628,10 +686,7 @@ void sol_text_draw_box(sol_surface_t *surf, sol_font_t *font, sol_rect_t box, co
         bool at_end = (str_end != NULL) ? (p >= str_end) : (*p == '\0');
         bool is_last_fit;
 
-        if (at_end) {
-            break;
-        }
-        if (cur_y >= box.y + box.h) {
+        if (at_end || cur_y >= box.y + box.h) {
             break;
         }
 
@@ -645,7 +700,6 @@ void sol_text_draw_box(sol_surface_t *surf, sol_font_t *font, sol_rect_t box, co
 
         if ((st->flags & SOL_TEXT_ELLIPSIS) != 0u && (wrap == SOL_WRAP_NONE || is_last_fit)) {
             if (is_last_fit && draw_w <= box.w) {
-                /* Force ellipsis on clipped multiline overflow */
                 sol__text_apply_ellipsis(font, line.start, line.end, st, SOL_MIN(box.w, draw_w - 1),
                                          target_px, space_adv, &draw_end, &draw_w, &use_ell);
             } else {
@@ -664,23 +718,23 @@ void sol_text_draw_box(sol_surface_t *surf, sol_font_t *font, sol_rect_t box, co
 
         if (cur_y + line_h > box.y) {
             if (SOL_COLOR_A(st->selection_bg) > 0u && st->sel_start < st->sel_end) {
-                sol__render_line_pass(surf, font, utf8, line.start, draw_end, use_ell, line_x,
+                sol__render_line_pass(surf, cmds, font, utf8, line.start, draw_end, use_ell, line_x,
                                       cur_y, draw_w, asc, line_h, box.y, box.h, target_px,
                                       space_adv, st, SOL__PASS_SELECTION);
             }
             if (SOL_COLOR_A(st->shadow_color) > 0u) {
-                sol__render_line_pass(surf, font, utf8, line.start, draw_end, use_ell, line_x,
+                sol__render_line_pass(surf, cmds, font, utf8, line.start, draw_end, use_ell, line_x,
                                       cur_y, draw_w, asc, line_h, box.y, box.h, target_px,
                                       space_adv, st, SOL__PASS_SHADOW);
             }
             if (SOL_COLOR_A(st->outline_color) > 0u && st->outline_px > 0) {
-                sol__render_line_pass(surf, font, utf8, line.start, draw_end, use_ell, line_x,
+                sol__render_line_pass(surf, cmds, font, utf8, line.start, draw_end, use_ell, line_x,
                                       cur_y, draw_w, asc, line_h, box.y, box.h, target_px,
                                       space_adv, st, SOL__PASS_OUTLINE);
             }
-            sol__render_line_pass(surf, font, utf8, line.start, draw_end, use_ell, line_x, cur_y,
-                                  draw_w, asc, line_h, box.y, box.h, target_px, space_adv, st,
-                                  SOL__PASS_FILL);
+            sol__render_line_pass(surf, cmds, font, utf8, line.start, draw_end, use_ell, line_x,
+                                  cur_y, draw_w, asc, line_h, box.y, box.h, target_px, space_adv,
+                                  st, SOL__PASS_FILL);
         }
 
         if (is_last_fit) {
@@ -689,6 +743,18 @@ void sol_text_draw_box(sol_surface_t *surf, sol_font_t *font, sol_rect_t box, co
         cur_y += step_y;
         p = line.next;
     }
+}
+
+void sol_text_draw_box(sol_surface_t *surf, sol_font_t *font, sol_rect_t box, const char *utf8,
+                       size_t byte_len, const sol_text_style_t *style, sol_text_align_t align,
+                       sol_text_valign_t valign, sol_text_wrap_t wrap) {
+    sol__text_emit_box(surf, NULL, font, box, utf8, byte_len, style, align, valign, wrap);
+}
+
+void sol_text_record_box(sol_cmd_list_t *cmds, sol_font_t *font, sol_rect_t box, const char *utf8,
+                         size_t byte_len, const sol_text_style_t *style, sol_text_align_t align,
+                         sol_text_valign_t valign, sol_text_wrap_t wrap) {
+    sol__text_emit_box(NULL, cmds, font, box, utf8, byte_len, style, align, valign, wrap);
 }
 
 size_t sol_text_hit_test(sol_font_t *font, const char *utf8, size_t byte_len,

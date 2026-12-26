@@ -280,12 +280,87 @@ SOL_PRIVATE sol_color_t sol__sample_bilinear(const sol_surface_t *src, sol_rect_
     }
 }
 
+typedef struct sol__blit_scale_ctx {
+    sol_surface_t *dst;
+    const sol_surface_t *src;
+    sol_rect_t sr;
+    sol_rect_t dr;
+    sol_rect_t dst_rect;
+    int64_t step_x;
+    int64_t step_y;
+    int64_t sx0_fp16;
+    int64_t sy0_fp16;
+    bool bilinear;
+    sol_blend_mode_t mode;
+} sol__blit_scale_ctx_t;
+
+SOL_PRIVATE void sol__blit_scaled_rows(int32_t y_start, int32_t y_end, void *user) {
+    const sol__blit_scale_ctx_t *ctx = (const sol__blit_scale_ctx_t *)user;
+    int64_t sy_fp16 = ctx->sy0_fp16 + (int64_t)(y_start - ctx->dr.y) * ctx->step_y;
+    int32_t row;
+    int32_t col;
+
+    if (!ctx->bilinear) {
+        for (row = y_start; row < y_end; ++row) {
+            int32_t sy = (int32_t)(sy_fp16 >> 16);
+            const uint32_t *s_row = ctx->src->pixels + (size_t)sy * (size_t)ctx->src->stride;
+            uint32_t *d_row = ctx->dst->pixels + (size_t)row * (size_t)ctx->dst->stride;
+            int64_t sx_fp16 = ctx->sx0_fp16;
+
+            if (ctx->mode == SOL_BLEND_NONE) {
+                for (col = ctx->dr.x; col < ctx->dr.x + ctx->dr.w; ++col) {
+                    d_row[col] = s_row[sx_fp16 >> 16];
+                    sx_fp16 += ctx->step_x;
+                }
+            } else if (ctx->mode == SOL_BLEND_SRC_OVER) {
+                for (col = ctx->dr.x; col < ctx->dr.x + ctx->dr.w; ++col) {
+                    d_row[col] = sol__blend_argb_fast(d_row[col], s_row[sx_fp16 >> 16]);
+                    sx_fp16 += ctx->step_x;
+                }
+            } else {
+                for (col = ctx->dr.x; col < ctx->dr.x + ctx->dr.w; ++col) {
+                    d_row[col] = sol_color_blend_mode(d_row[col], s_row[sx_fp16 >> 16], ctx->mode);
+                    sx_fp16 += ctx->step_x;
+                }
+            }
+            sy_fp16 += ctx->step_y;
+        }
+    } else {
+        for (row = y_start; row < y_end; ++row) {
+            uint32_t *d_row = ctx->dst->pixels + (size_t)row * (size_t)ctx->dst->stride;
+            int64_t sx_fp16 = ctx->sx0_fp16;
+
+            if (ctx->mode == SOL_BLEND_NONE) {
+                for (col = ctx->dr.x; col < ctx->dr.x + ctx->dr.w; ++col) {
+                    d_row[col] = sol__sample_bilinear(ctx->src, ctx->sr, sx_fp16, sy_fp16);
+                    sx_fp16 += ctx->step_x;
+                }
+            } else if (ctx->mode == SOL_BLEND_SRC_OVER) {
+                for (col = ctx->dr.x; col < ctx->dr.x + ctx->dr.w; ++col) {
+                    d_row[col] = sol__blend_argb_fast(
+                        d_row[col], sol__sample_bilinear(ctx->src, ctx->sr, sx_fp16, sy_fp16));
+                    sx_fp16 += ctx->step_x;
+                }
+            } else {
+                for (col = ctx->dr.x; col < ctx->dr.x + ctx->dr.w; ++col) {
+                    d_row[col] = sol_color_blend_mode(
+                        d_row[col], sol__sample_bilinear(ctx->src, ctx->sr, sx_fp16, sy_fp16),
+                        ctx->mode);
+                    sx_fp16 += ctx->step_x;
+                }
+            }
+            sy_fp16 += ctx->step_y;
+        }
+    }
+}
+
 void sol_blit_scaled(sol_surface_t *dst, sol_rect_t dst_rect, const sol_surface_t *src,
                      sol_rect_t src_rect, bool bilinear, sol_blend_mode_t mode) {
     sol_rect_t sr;
     sol_rect_t dr;
-    int32_t row;
-    int32_t col;
+    sol__blit_scale_ctx_t ctx;
+    bool use_bl;
+    bool can_mt;
 
     if (dst == NULL || dst->pixels == NULL || src == NULL || src->pixels == NULL) {
         return;
@@ -309,68 +384,172 @@ void sol_blit_scaled(sol_surface_t *dst, sol_rect_t dst_rect, const sol_surface_
         return;
     }
 
-    if (!bilinear || sr.w == 1 || sr.h == 1) {
-        int64_t step_x = ((int64_t)sr.w << 16) / (int64_t)dst_rect.w;
-        int64_t step_y = ((int64_t)sr.h << 16) / (int64_t)dst_rect.h;
-        int64_t sy_fp16 = ((int64_t)sr.y << 16) + (int64_t)(dr.y - dst_rect.y) * step_y;
-        int64_t sx0_fp16 = ((int64_t)sr.x << 16) + (int64_t)(dr.x - dst_rect.x) * step_x;
+    use_bl = bilinear && (sr.w > 1 && sr.h > 1);
+    ctx.dst = dst;
+    ctx.src = src;
+    ctx.sr = sr;
+    ctx.dr = dr;
+    ctx.dst_rect = dst_rect;
+    ctx.bilinear = use_bl;
+    ctx.mode = mode;
 
-        for (row = dr.y; row < dr.y + dr.h; ++row) {
-            int32_t sy = (int32_t)(sy_fp16 >> 16);
-            const uint32_t *s_row = src->pixels + (size_t)sy * (size_t)src->stride;
-            uint32_t *d_row = dst->pixels + (size_t)row * (size_t)dst->stride;
-            int64_t sx_fp16 = sx0_fp16;
-
-            if (mode == SOL_BLEND_NONE) {
-                for (col = dr.x; col < dr.x + dr.w; ++col) {
-                    d_row[col] = s_row[sx_fp16 >> 16];
-                    sx_fp16 += step_x;
-                }
-            } else if (mode == SOL_BLEND_SRC_OVER) {
-                for (col = dr.x; col < dr.x + dr.w; ++col) {
-                    d_row[col] = sol__blend_argb_fast(d_row[col], s_row[sx_fp16 >> 16]);
-                    sx_fp16 += step_x;
-                }
-            } else {
-                for (col = dr.x; col < dr.x + dr.w; ++col) {
-                    d_row[col] = sol_color_blend_mode(d_row[col], s_row[sx_fp16 >> 16], mode);
-                    sx_fp16 += step_x;
-                }
-            }
-            sy_fp16 += step_y;
-        }
+    if (!use_bl) {
+        ctx.step_x = ((int64_t)sr.w << 16) / (int64_t)dst_rect.w;
+        ctx.step_y = ((int64_t)sr.h << 16) / (int64_t)dst_rect.h;
     } else {
-        int64_t step_x =
-            ((int64_t)(sr.w - 1) << 16) / (int64_t)(dst_rect.w > 1 ? (dst_rect.w - 1) : 1);
-        int64_t step_y =
-            ((int64_t)(sr.h - 1) << 16) / (int64_t)(dst_rect.h > 1 ? (dst_rect.h - 1) : 1);
-        int64_t sy_fp16 = ((int64_t)sr.y << 16) + (int64_t)(dr.y - dst_rect.y) * step_y;
-        int64_t sx0_fp16 = ((int64_t)sr.x << 16) + (int64_t)(dr.x - dst_rect.x) * step_x;
+        ctx.step_x = ((int64_t)(sr.w - 1) << 16) / (int64_t)(dst_rect.w > 1 ? (dst_rect.w - 1) : 1);
+        ctx.step_y = ((int64_t)(sr.h - 1) << 16) / (int64_t)(dst_rect.h > 1 ? (dst_rect.h - 1) : 1);
+    }
+    ctx.sx0_fp16 = ((int64_t)sr.x << 16) + (int64_t)(dr.x - dst_rect.x) * ctx.step_x;
+    ctx.sy0_fp16 = ((int64_t)sr.y << 16) + (int64_t)(dr.y - dst_rect.y) * ctx.step_y;
 
-        for (row = dr.y; row < dr.y + dr.h; ++row) {
-            uint32_t *d_row = dst->pixels + (size_t)row * (size_t)dst->stride;
-            int64_t sx_fp16 = sx0_fp16;
+    can_mt = ((const void *)dst->pixels != (const void *)src->pixels) &&
+             ((int64_t)dr.w * (int64_t)dr.h >= 65536);
+    if (can_mt) {
+        sol_mt_parallel_for(dr.y, dr.y + dr.h, 16, sol__blit_scaled_rows, &ctx);
+    } else {
+        sol__blit_scaled_rows(dr.y, dr.y + dr.h, &ctx);
+    }
+}
 
-            if (mode == SOL_BLEND_NONE) {
-                for (col = dr.x; col < dr.x + dr.w; ++col) {
-                    d_row[col] = sol__sample_bilinear(src, sr, sx_fp16, sy_fp16);
-                    sx_fp16 += step_x;
-                }
-            } else if (mode == SOL_BLEND_SRC_OVER) {
-                for (col = dr.x; col < dr.x + dr.w; ++col) {
-                    d_row[col] = sol__blend_argb_fast(
-                        d_row[col], sol__sample_bilinear(src, sr, sx_fp16, sy_fp16));
-                    sx_fp16 += step_x;
-                }
-            } else {
-                for (col = dr.x; col < dr.x + dr.w; ++col) {
-                    d_row[col] = sol_color_blend_mode(
-                        d_row[col], sol__sample_bilinear(src, sr, sx_fp16, sy_fp16), mode);
-                    sx_fp16 += step_x;
-                }
+typedef struct sol__blit_xform_ctx {
+    sol_surface_t *dst;
+    const sol_surface_t *src;
+    sol_rect_t sr;
+    sol_rect_t bbox;
+    sol_mat2x3_t transform;
+    int64_t det_fp16;
+    bool bilinear;
+    sol_blend_mode_t mode;
+} sol__blit_xform_ctx_t;
+
+SOL_PRIVATE void sol__blit_xform_rows(int32_t y_start, int32_t y_end, void *user) {
+    const sol__blit_xform_ctx_t *ctx = (const sol__blit_xform_ctx_t *)user;
+    int64_t a = ctx->transform.m[0];
+    int64_t b = ctx->transform.m[1];
+    int64_t tx = ctx->transform.m[2];
+    int64_t c = ctx->transform.m[3];
+    int64_t d = ctx->transform.m[4];
+    int64_t ty = ctx->transform.m[5];
+    int32_t py;
+    int32_t px;
+
+    for (py = y_start; py < y_end; ++py) {
+        uint32_t *d_row = ctx->dst->pixels + (size_t)py * (size_t)ctx->dst->stride;
+        int64_t dy_fp16 = ((int64_t)py << 16) - ty;
+
+        for (px = ctx->bbox.x; px < ctx->bbox.x + ctx->bbox.w; ++px) {
+            int64_t dx_fp16 = ((int64_t)px << 16) - tx;
+            int64_t sx_fp16 = (d * dx_fp16 - b * dy_fp16) / ctx->det_fp16;
+            int64_t sy_fp16 = (a * dy_fp16 - c * dx_fp16) / ctx->det_fp16;
+
+            if (sx_fp16 < 0 || sy_fp16 < 0 || sx_fp16 >= ((int64_t)ctx->sr.w << 16) ||
+                sy_fp16 >= ((int64_t)ctx->sr.h << 16)) {
+                continue;
             }
-            sy_fp16 += step_y;
+
+            if (!ctx->bilinear) {
+                int32_t ix = ctx->sr.x + (int32_t)(sx_fp16 >> 16);
+                int32_t iy = ctx->sr.y + (int32_t)(sy_fp16 >> 16);
+                sol_color_t sc =
+                    ctx->src->pixels[(size_t)iy * (size_t)ctx->src->stride + (size_t)ix];
+                d_row[px] = sol_color_blend_mode(d_row[px], sc, ctx->mode);
+            } else {
+                sol_color_t sc =
+                    sol__sample_bilinear(ctx->src, ctx->sr, ((int64_t)ctx->sr.x << 16) + sx_fp16,
+                                         ((int64_t)ctx->sr.y << 16) + sy_fp16);
+                d_row[px] = sol_color_blend_mode(d_row[px], sc, ctx->mode);
+            }
         }
+    }
+}
+
+void sol_blit_transformed(sol_surface_t *dst, const sol_surface_t *src, sol_rect_t src_rect,
+                          sol_mat2x3_t transform, bool bilinear, sol_blend_mode_t mode) {
+    sol_rect_t sr;
+    int64_t det_fp16;
+    int64_t min_x = INT64_MAX;
+    int64_t min_y = INT64_MAX;
+    int64_t max_x = INT64_MIN;
+    int64_t max_y = INT64_MIN;
+    sol_rect_t bbox;
+    sol__blit_xform_ctx_t ctx;
+    bool can_mt;
+
+    if (dst == NULL || dst->pixels == NULL || src == NULL || src->pixels == NULL) {
+        return;
+    }
+
+    sr = sol_rect_intersect(SOL_RECT(0, 0, src->width, src->height), src_rect);
+    if (sr.w <= 0 || sr.h <= 0 || dst->clip.w <= 0 || dst->clip.h <= 0) {
+        return;
+    }
+
+    det_fp16 = ((int64_t)transform.m[0] * (int64_t)transform.m[4] -
+                (int64_t)transform.m[1] * (int64_t)transform.m[3]) >>
+               16;
+    if (det_fp16 == 0) {
+        return;
+    }
+
+    {
+        int32_t cx[4];
+        int32_t cy[4];
+        int i;
+
+        cx[0] = 0;
+        cy[0] = 0;
+        cx[1] = sr.w;
+        cy[1] = 0;
+        cx[2] = sr.w;
+        cy[2] = sr.h;
+        cx[3] = 0;
+        cy[3] = sr.h;
+
+        for (i = 0; i < 4; ++i) {
+            int64_t tx = ((int64_t)transform.m[0] * cx[i] + (int64_t)transform.m[1] * cy[i] +
+                          transform.m[2]) >>
+                         16;
+            int64_t ty = ((int64_t)transform.m[3] * cx[i] + (int64_t)transform.m[4] * cy[i] +
+                          transform.m[5]) >>
+                         16;
+            if (tx < min_x) {
+                min_x = tx;
+            }
+            if (ty < min_y) {
+                min_y = ty;
+            }
+            if (tx > max_x) {
+                max_x = tx;
+            }
+            if (ty > max_y) {
+                max_y = ty;
+            }
+        }
+    }
+
+    bbox = sol_rect_intersect(dst->clip,
+                              SOL_RECT((int32_t)(min_x - 1), (int32_t)(min_y - 1),
+                                       (int32_t)(max_x - min_x + 3), (int32_t)(max_y - min_y + 3)));
+    if (bbox.w <= 0 || bbox.h <= 0) {
+        return;
+    }
+
+    ctx.dst = dst;
+    ctx.src = src;
+    ctx.sr = sr;
+    ctx.bbox = bbox;
+    ctx.transform = transform;
+    ctx.det_fp16 = det_fp16;
+    ctx.bilinear = bilinear;
+    ctx.mode = mode;
+
+    can_mt = ((const void *)dst->pixels != (const void *)src->pixels) &&
+             ((int64_t)bbox.w * (int64_t)bbox.h >= 65536);
+    if (can_mt) {
+        sol_mt_parallel_for(bbox.y, bbox.y + bbox.h, 16, sol__blit_xform_rows, &ctx);
+    } else {
+        sol__blit_xform_rows(bbox.y, bbox.y + bbox.h, &ctx);
     }
 }
 
@@ -467,116 +646,6 @@ void sol_blit_9slice(sol_surface_t *dst, sol_rect_t dst_rect, const sol_surface_
             }
             sol_blit_scaled(dst, SOL_RECT(dx[col_idx], dy[row_idx], dw, dh), src,
                             SOL_RECT(sx[col_idx], sy[row_idx], sw, sh), bilinear, mode);
-        }
-    }
-}
-
-void sol_blit_transformed(sol_surface_t *dst, const sol_surface_t *src, sol_rect_t src_rect,
-                          sol_mat2x3_t transform, bool bilinear, sol_blend_mode_t mode) {
-    sol_rect_t sr;
-    int64_t det_fp16;
-    int64_t min_x = INT64_MAX;
-    int64_t min_y = INT64_MAX;
-    int64_t max_x = INT64_MIN;
-    int64_t max_y = INT64_MIN;
-    sol_rect_t bbox;
-
-    if (dst == NULL || dst->pixels == NULL || src == NULL || src->pixels == NULL) {
-        return;
-    }
-
-    sr = sol_rect_intersect(SOL_RECT(0, 0, src->width, src->height), src_rect);
-    if (sr.w <= 0 || sr.h <= 0 || dst->clip.w <= 0 || dst->clip.h <= 0) {
-        return;
-    }
-
-    /* Determinant of 2x2 part scaled by 2^16: (a*d - b*c) >> 16 */
-    det_fp16 = ((int64_t)transform.m[0] * (int64_t)transform.m[4] -
-                (int64_t)transform.m[1] * (int64_t)transform.m[3]) >>
-               16;
-    if (det_fp16 == 0) {
-        return;
-    }
-
-    /* Transform 4 source corners [0..sr.w, 0..sr.h] in local space */
-    {
-        int32_t cx[4];
-        int32_t cy[4];
-        int i;
-
-        cx[0] = 0;
-        cy[0] = 0;
-        cx[1] = sr.w;
-        cy[1] = 0;
-        cx[2] = sr.w;
-        cy[2] = sr.h;
-        cx[3] = 0;
-        cy[3] = sr.h;
-
-        for (i = 0; i < 4; ++i) {
-            int64_t tx = ((int64_t)transform.m[0] * cx[i] + (int64_t)transform.m[1] * cy[i] +
-                          transform.m[2]) >>
-                         16;
-            int64_t ty = ((int64_t)transform.m[3] * cx[i] + (int64_t)transform.m[4] * cy[i] +
-                          transform.m[5]) >>
-                         16;
-            if (tx < min_x) {
-                min_x = tx;
-            }
-            if (ty < min_y) {
-                min_y = ty;
-            }
-            if (tx > max_x) {
-                max_x = tx;
-            }
-            if (ty > max_y) {
-                max_y = ty;
-            }
-        }
-    }
-
-    bbox = sol_rect_intersect(dst->clip,
-                              SOL_RECT((int32_t)(min_x - 1), (int32_t)(min_y - 1),
-                                       (int32_t)(max_x - min_x + 3), (int32_t)(max_y - min_y + 3)));
-    if (bbox.w <= 0 || bbox.h <= 0) {
-        return;
-    }
-
-    {
-        int64_t a = transform.m[0];
-        int64_t b = transform.m[1];
-        int64_t tx = transform.m[2];
-        int64_t c = transform.m[3];
-        int64_t d = transform.m[4];
-        int64_t ty = transform.m[5];
-        int32_t py;
-        int32_t px;
-
-        for (py = bbox.y; py < bbox.y + bbox.h; ++py) {
-            uint32_t *d_row = dst->pixels + (size_t)py * (size_t)dst->stride;
-            int64_t dy_fp16 = ((int64_t)py << 16) - ty;
-
-            for (px = bbox.x; px < bbox.x + bbox.w; ++px) {
-                int64_t dx_fp16 = ((int64_t)px << 16) - tx;
-                int64_t sx_fp16 = (d * dx_fp16 - b * dy_fp16) / det_fp16;
-                int64_t sy_fp16 = (a * dy_fp16 - c * dx_fp16) / det_fp16;
-
-                if (sx_fp16 < 0 || sy_fp16 < 0 || sx_fp16 >= ((int64_t)sr.w << 16) ||
-                    sy_fp16 >= ((int64_t)sr.h << 16)) {
-                    continue;
-                }
-
-                if (!bilinear) {
-                    int32_t ix = sr.x + (int32_t)(sx_fp16 >> 16);
-                    int32_t iy = sr.y + (int32_t)(sy_fp16 >> 16);
-                    sol_color_t sc = src->pixels[(size_t)iy * (size_t)src->stride + (size_t)ix];
-                    d_row[px] = sol_color_blend_mode(d_row[px], sc, mode);
-                } else {
-                    sol_color_t sc = sol__sample_bilinear(src, sr, ((int64_t)sr.x << 16) + sx_fp16,
-                                                          ((int64_t)sr.y << 16) + sy_fp16);
-                    d_row[px] = sol_color_blend_mode(d_row[px], sc, mode);
-                }
-            }
         }
     }
 }

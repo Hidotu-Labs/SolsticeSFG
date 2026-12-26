@@ -1,7 +1,7 @@
 #include "sol_internal.h"
 
 const char *sol_version_string(void) {
-    return "1.0.0";
+    return "1.1.0";
 }
 
 sol_rect_t sol_rect_intersect(sol_rect_t a, sol_rect_t b) {

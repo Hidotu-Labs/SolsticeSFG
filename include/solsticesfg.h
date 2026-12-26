@@ -1,6 +1,6 @@
 /*
  * SolsticeSFG - Solstice Single-File Graphics Library
- * Copyright (c) 2026 Equinox-Collective (ewasion137)
+ * Copyright (c) 2026 Equinox-Collective (ewasion137) + Hidotu-Labs (Offhito)
  * SPDX-License-Identifier: Zlib OR MIT
  */
 
@@ -30,7 +30,7 @@ extern "C" {
 #endif
 
 #define SOL_VERSION_MAJOR 1
-#define SOL_VERSION_MINOR 0
+#define SOL_VERSION_MINOR 1
 #define SOL_VERSION_PATCH 0
 
 /* Symbol visibility for shared library builds */
@@ -545,8 +545,20 @@ typedef enum sol_image_format {
     SOL_IMG_BMP,
     SOL_IMG_TGA,
     SOL_IMG_QOI,
-    SOL_IMG_PNG
+    SOL_IMG_PNG,
+    SOL_IMG_ICO,
+    SOL_IMG_GIF,
+    SOL_IMG_JPEG
 } sol_image_format_t;
+
+typedef struct sol_image_info {
+    sol_image_format_t format;
+    int32_t width;
+    int32_t height;
+    int32_t bits_per_pixel;
+    bool has_alpha;
+    uint32_t frame_count;
+} sol_image_info_t;
 
 typedef struct sol_image {
     sol_surface_t surface;
@@ -556,6 +568,8 @@ typedef struct sol_image {
 
 SOL_API void sol_image_destroy(sol_image_t *img);
 SOL_API sol_image_format_t sol_image_detect(const uint8_t *data, size_t size);
+SOL_API sol_status_t sol_image_probe_mem(sol_image_info_t *out_info, const uint8_t *data,
+                                         size_t size);
 
 /* In-Memory Decoders (pass arena != NULL for freestanding/zero-heap, or NULL for SOL_MALLOC) */
 SOL_API sol_status_t sol_image_load_mem(sol_image_t *img, const uint8_t *data, size_t size,
@@ -570,6 +584,8 @@ SOL_API sol_status_t sol_image_load_qoi_mem(sol_image_t *img, const uint8_t *dat
                                             sol_arena_t *arena);
 SOL_API sol_status_t sol_image_load_png_mem(sol_image_t *img, const uint8_t *data, size_t size,
                                             sol_arena_t *arena);
+SOL_API sol_status_t sol_image_load_ico_mem(sol_image_t *img, const uint8_t *data, size_t size,
+                                            int32_t preferred_size, sol_arena_t *arena);
 
 /* In-Memory Encoders (pass out_buf == NULL to query required buffer size) */
 SOL_API sol_status_t sol_image_encode_ppm(const sol_surface_t *surf, uint8_t *out_buf,
@@ -582,11 +598,43 @@ SOL_API sol_status_t sol_image_encode_qoi(const sol_surface_t *surf, uint8_t *ou
                                           size_t capacity, size_t *out_written);
 SOL_API sol_status_t sol_image_encode_png(const sol_surface_t *surf, uint8_t *out_buf,
                                           size_t capacity, size_t *out_written);
+/* Animated GIF (sol_gif.c) */
+typedef struct sol_gif_frame {
+    uint32_t *pixels;  /* Full canvas width x height ARGB8888 */
+    uint32_t delay_ms; /* Frame delay in milliseconds */
+} sol_gif_frame_t;
+
+typedef struct sol_gif_anim {
+    int32_t width;
+    int32_t height;
+    uint32_t loop_count; /* 0 = infinite */
+    sol_gif_frame_t *frames;
+    size_t frame_count;
+    bool owns_memory;
+} sol_gif_anim_t;
+
+SOL_API void sol_gif_destroy(sol_gif_anim_t *anim);
+SOL_API sol_status_t sol_image_load_gif_mem(sol_image_t *img, const uint8_t *data, size_t size,
+                                            sol_arena_t *arena);
+SOL_API sol_status_t sol_gif_load_mem(sol_gif_anim_t *anim, const uint8_t *data, size_t size,
+                                      sol_arena_t *arena);
+SOL_API sol_status_t sol_gif_encode_mem(const sol_gif_frame_t *frames, size_t frame_count,
+                                        int32_t width, int32_t height, uint32_t loop_count,
+                                        uint8_t *out_buf, size_t capacity, size_t *out_written);
+SOL_API sol_status_t sol_image_encode_gif(const sol_surface_t *surf, uint8_t *out_buf,
+                                          size_t capacity, size_t *out_written);
+
+/* Baseline JPEG (sol_jpeg.c) */
+SOL_API sol_status_t sol_image_load_jpeg_mem(sol_image_t *img, const uint8_t *data, size_t size,
+                                             sol_arena_t *arena);
+SOL_API sol_status_t sol_image_encode_jpeg(const sol_surface_t *surf, int32_t quality,
+                                           uint8_t *out_buf, size_t capacity, size_t *out_written);
 
 #if !defined(SOL_FREESTANDING) && !defined(SOL_NO_STDIO)
 SOL_API sol_status_t sol_image_load_file(sol_image_t *img, const char *path, sol_arena_t *arena);
 SOL_API sol_status_t sol_image_save_file(const sol_surface_t *surf, const char *path,
                                          sol_image_format_t fmt);
+SOL_API sol_status_t sol_image_probe_file(sol_image_info_t *out_info, const char *path);
 #endif
 
 /* ============================================================================
@@ -710,15 +758,116 @@ SOL_API int32_t sol_font_get_kerning(const sol_font_t *font, uint32_t cp_left, u
 SOL_API bool sol_font_lookup_glyph_sized(sol_font_t *font, uint32_t codepoint, int32_t px_height,
                                          sol_glyph_bitmap_t *out_glyph,
                                          const sol_font_t **out_font);
+SOL_API bool sol_font_get_atlas(const sol_font_t *font, const uint8_t **out_pixels, int32_t *out_w,
+                                int32_t *out_h, uint32_t *out_version);
 
 #if !defined(SOL_FREESTANDING) && !defined(SOL_NO_STDIO)
 SOL_API sol_status_t sol_font_load_ttf_file(sol_font_t *font, const char *path,
                                             int32_t default_px_height, sol_arena_t *arena);
 #endif
 
-#ifdef __cplusplus
-}
-#endif
+/* ============================================================================
+ * Phase 10.2: 2D Render Command Stream (sol_cmd.c)
+ * ============================================================================ */
+
+typedef enum sol_cmd_kind {
+    SOL_CMD_NOP = 0,
+    SOL_CMD_SET_CLIP,
+    SOL_CMD_CLEAR,
+    SOL_CMD_RECT,
+    SOL_CMD_ROUNDED_RECT,
+    SOL_CMD_ROUNDED_BORDER,
+    SOL_CMD_CIRCLE,
+    SOL_CMD_LINE_AA,
+    SOL_CMD_GRADIENT_4,
+    SOL_CMD_BOX_SHADOW,
+    SOL_CMD_BLUR_ROUNDED,
+    SOL_CMD_BLIT_SURFACE,
+    SOL_CMD_BLIT_ALPHA_MASK,
+    SOL_CMD_BLIT_GPU_TEX
+} sol_cmd_kind_t;
+
+typedef struct sol_cmd {
+    sol_cmd_kind_t kind;
+    sol_rect_t rect;
+    sol_color_t color;
+    sol_color_t c1;
+    sol_color_t c2;
+    sol_color_t c3;
+    sol_corner_radii_t radii;
+    int32_t thickness;
+    int32_t blur_radius;
+    int32_t offset_x;
+    int32_t offset_y;
+    int32_t spread;
+    int32_t x0;
+    int32_t y0;
+    int32_t x1;
+    int32_t y1;
+    const sol_surface_t *src_surf;
+    sol_rect_t src_rect;
+    const uint8_t *mask;
+    int32_t mask_w;
+    int32_t mask_h;
+    int32_t mask_stride;
+    uint64_t gpu_tex_id; /* Optional cache key for GPU texture / font atlas */
+    uint32_t tex_version;
+    bool bilinear;
+    sol_blend_mode_t blend_mode;
+} sol_cmd_t;
+
+typedef struct sol_cmd_list {
+    sol_cmd_t *cmds;
+    size_t count;
+    size_t capacity;
+    bool owns_memory;
+    bool oom;
+} sol_cmd_list_t;
+
+/* Lifecycle */
+SOL_API sol_status_t sol_cmd_list_init_fixed(sol_cmd_list_t *list, sol_cmd_t *backing,
+                                             size_t capacity);
+SOL_API sol_status_t sol_cmd_list_init(sol_cmd_list_t *list, size_t initial_capacity);
+SOL_API void sol_cmd_list_destroy(sol_cmd_list_t *list);
+SOL_API void sol_cmd_list_reset(sol_cmd_list_t *list);
+SOL_API sol_status_t sol_cmd_push(sol_cmd_list_t *list, const sol_cmd_t *cmd);
+
+/* Command Recorders */
+SOL_API void sol_cmd_set_clip(sol_cmd_list_t *list, sol_rect_t clip);
+SOL_API void sol_cmd_clear(sol_cmd_list_t *list, sol_color_t color);
+SOL_API void sol_cmd_fill_rect(sol_cmd_list_t *list, sol_rect_t rect, sol_color_t color);
+SOL_API void sol_cmd_fill_rounded_rect_ex(sol_cmd_list_t *list, sol_rect_t rect,
+                                          sol_corner_radii_t radii, sol_color_t color);
+SOL_API void sol_cmd_draw_rounded_rect(sol_cmd_list_t *list, sol_rect_t rect, int32_t radius,
+                                       int32_t thickness, sol_color_t color);
+SOL_API void sol_cmd_fill_circle(sol_cmd_list_t *list, int32_t cx, int32_t cy, int32_t radius,
+                                 sol_color_t color);
+SOL_API void sol_cmd_draw_circle(sol_cmd_list_t *list, int32_t cx, int32_t cy, int32_t radius,
+                                 int32_t thickness, sol_color_t color);
+SOL_API void sol_cmd_draw_line_aa(sol_cmd_list_t *list, int32_t x0, int32_t y0, int32_t x1,
+                                  int32_t y1, int32_t thickness, sol_color_t color);
+SOL_API void sol_cmd_gradient_4(sol_cmd_list_t *list, sol_rect_t rect, sol_color_t tl,
+                                sol_color_t tr, sol_color_t br, sol_color_t bl);
+SOL_API void sol_cmd_box_shadow(sol_cmd_list_t *list, sol_rect_t rect, int32_t corner_radius,
+                                int32_t offset_x, int32_t offset_y, int32_t blur_radius,
+                                int32_t spread, sol_color_t color);
+SOL_API void sol_cmd_blur_rounded(sol_cmd_list_t *list, sol_rect_t rect, int32_t corner_radius,
+                                  int32_t blur_radius);
+SOL_API void sol_cmd_blit(sol_cmd_list_t *list, sol_rect_t dst_rect, const sol_surface_t *src,
+                          sol_rect_t src_rect, sol_color_t tint, bool bilinear,
+                          sol_blend_mode_t mode, uint64_t gpu_tex_id);
+SOL_API void sol_cmd_alpha_mask(sol_cmd_list_t *list, int32_t dx, int32_t dy, const uint8_t *mask,
+                                int32_t mask_w, int32_t mask_h, int32_t mask_stride,
+                                sol_rect_t src_rect, sol_color_t color, uint64_t gpu_tex_id);
+/* Direct external GPU texture import (zero-copy video playback / decoder frames).
+ * native_tex_handle: ID3D11ShaderResourceView* (D3D11), GLuint (OpenGL), or MTLTexture* (Metal).
+ */
+SOL_API void sol_cmd_blit_gpu_tex(sol_cmd_list_t *list, sol_rect_t dst_rect,
+                                  uint64_t native_tex_handle, sol_rect_t src_px_rect, int32_t tex_w,
+                                  int32_t tex_h, sol_color_t tint, bool bilinear,
+                                  sol_blend_mode_t mode);
+/* Software SIMD/MT Executor */
+SOL_API void sol_cmd_exec_software(const sol_cmd_list_t *list, sol_surface_t *dst);
 
 /* ============================================================================
  * Phase 5.4: Text Measurement, Layout & Rich Rendering (sol_text.c)
@@ -794,6 +943,11 @@ SOL_API void sol_text_draw_box(sol_surface_t *surf, sol_font_t *font, sol_rect_t
                                const char *utf8, size_t byte_len, const sol_text_style_t *style,
                                sol_text_align_t align, sol_text_valign_t valign,
                                sol_text_wrap_t wrap);
+
+SOL_API void sol_text_record_box(sol_cmd_list_t *cmds, sol_font_t *font, sol_rect_t box,
+                                 const char *utf8, size_t byte_len, const sol_text_style_t *style,
+                                 sol_text_align_t align, sol_text_valign_t valign,
+                                 sol_text_wrap_t wrap);
 
 SOL_API size_t sol_text_hit_test(sol_font_t *font, const char *utf8, size_t byte_len,
                                  const sol_text_style_t *style, int32_t max_width,
@@ -1047,6 +1201,8 @@ typedef enum sol_widget_kind {
 typedef struct sol_widget sol_widget_t;
 typedef void (*sol_widget_draw_fn)(const sol_widget_t *w, sol_surface_t *surf, sol_rect_t rect,
                                    void *user_data);
+typedef void (*sol_widget_record_fn)(const sol_widget_t *w, sol_cmd_list_t *cmds, sol_rect_t rect,
+                                     void *user_data);
 
 struct sol_widget {
     sol_node_t node; /* Must remain first member (embedded intrusive tree node) */
@@ -1095,10 +1251,13 @@ struct sol_widget {
     size_t cursor_byte;
     size_t sel_anchor;
     size_t sel_active;
+    int32_t input_scroll_x;
 
     /* Scroll container */
     int32_t scroll_y;
     int32_t content_h;
+    bool sb_dragging;
+    int32_t sb_drag_off_y;
 
     /* Draggable floating Window */
     bool closed;
@@ -1126,6 +1285,7 @@ struct sol_widget {
     bool close_on_backdrop;
     /* Custom Canvas Draw Callback */
     sol_widget_draw_fn on_draw;
+    sol_widget_record_fn on_record;
     void *draw_user;
 };
 
@@ -1167,6 +1327,7 @@ SOL_API void sol_ui_step(sol_ui_ctx_t *ctx, sol_widget_t *root, sol_rect_t bound
                          const sol_input_t *input);
 SOL_API void sol_ui_render(const sol_ui_ctx_t *ctx, const sol_widget_t *root, sol_surface_t *surf);
 
+SOL_API void sol_ui_record(const sol_ui_ctx_t *ctx, const sol_widget_t *root, sol_cmd_list_t *cmds);
 /* Declarative Tree Widget Initializers */
 SOL_API void sol_ui_box(sol_ui_ctx_t *ctx, sol_widget_t *w, sol_widget_t *parent);
 SOL_API void sol_ui_label(sol_ui_ctx_t *ctx, sol_widget_t *w, sol_widget_t *parent,
@@ -1220,5 +1381,253 @@ SOL_API uint32_t sol_cpu_features(void);
 SOL_API const char *sol_simd_backend_name(void);
 SOL_API void sol_simd_set_enabled(bool enabled);
 SOL_API bool sol_simd_is_enabled(void);
+
+/* ============================================================================
+ * Phase 10.1: Multithreading & Parallel Work Partitioning (sol_mt.c)
+ * ============================================================================ */
+
+typedef void (*sol_mt_range_fn)(int32_t start, int32_t end, void *user_data);
+
+/* Initialize worker pool (num_threads == 0 auto-detects CPU cores, capped at 16).
+ * Safe no-op under SOL_FREESTANDING or SOL_NO_THREADS (runs single-threaded). */
+SOL_API sol_status_t sol_mt_init(int32_t num_threads);
+SOL_API void sol_mt_shutdown(void);
+SOL_API int32_t sol_mt_thread_count(void);
+SOL_API void sol_mt_parallel_for(int32_t start, int32_t end, int32_t min_grain, sol_mt_range_fn fn,
+                                 void *user_data);
+
+/* ============================================================================
+ * Phase 10.3: Animation Engine, Easing, Curves, Keyframes & Springs (sol_anim.c)
+ * ============================================================================ */
+
+#define SOL_ANIM_FX16_ONE 65536
+
+typedef enum sol_ease_kind {
+    SOL_EASE_LINEAR = 0,
+    SOL_EASE_HOLD,
+    SOL_EASE_IN_QUAD,
+    SOL_EASE_OUT_QUAD,
+    SOL_EASE_IN_OUT_QUAD,
+    SOL_EASE_IN_CUBIC,
+    SOL_EASE_OUT_CUBIC,
+    SOL_EASE_IN_OUT_CUBIC,
+    SOL_EASE_IN_QUART,
+    SOL_EASE_OUT_QUART,
+    SOL_EASE_IN_OUT_QUART,
+    SOL_EASE_IN_SINE,
+    SOL_EASE_OUT_SINE,
+    SOL_EASE_IN_OUT_SINE,
+    SOL_EASE_IN_EXPO,
+    SOL_EASE_OUT_EXPO,
+    SOL_EASE_IN_OUT_EXPO,
+    SOL_EASE_IN_BACK,
+    SOL_EASE_OUT_BACK,
+    SOL_EASE_IN_OUT_BACK,
+    SOL_EASE_IN_ELASTIC,
+    SOL_EASE_OUT_ELASTIC,
+    SOL_EASE_IN_OUT_ELASTIC,
+    SOL_EASE_IN_BOUNCE,
+    SOL_EASE_OUT_BOUNCE,
+    SOL_EASE_IN_OUT_BOUNCE,
+    SOL_EASE_CUBIC_BEZIER,
+    SOL_EASE_CUSTOM
+} sol_ease_kind_t;
+
+typedef enum sol_anim_loop {
+    SOL_ANIM_CLAMP = 0,
+    SOL_ANIM_WRAP,
+    SOL_ANIM_PING_PONG
+} sol_anim_loop_t;
+
+typedef enum sol_anim_val_kind {
+    SOL_ANIM_VAL_I32 = 0,
+    SOL_ANIM_VAL_COLOR,
+    SOL_ANIM_VAL_POINT,
+    SOL_ANIM_VAL_RECT
+} sol_anim_val_kind_t;
+
+typedef struct sol_bezier {
+    int32_t x1_fp16;
+    int32_t y1_fp16;
+    int32_t x2_fp16;
+    int32_t y2_fp16;
+} sol_bezier_t;
+
+#define SOL_BEZIER(x1, y1, x2, y2) ((sol_bezier_t){(x1), (y1), (x2), (y2)})
+
+typedef int32_t (*sol_ease_fn)(int32_t t_fp16, void *user_data);
+
+typedef struct sol_keyframe {
+    int64_t time;
+    int32_t v0; /* i32 / fx16 / color / point.x / rect.x */
+    int32_t v1; /* point.y / rect.y */
+    int32_t v2; /* rect.w */
+    int32_t v3; /* rect.h */
+    sol_ease_kind_t ease;
+    sol_bezier_t bezier;
+    sol_ease_fn custom_ease;
+    void *custom_user;
+} sol_keyframe_t;
+
+typedef struct sol_anim_track {
+    const sol_keyframe_t *frames;
+    size_t count;
+    sol_anim_val_kind_t val_kind;
+    sol_anim_loop_t loop;
+    bool linear_gamma;
+} sol_anim_track_t;
+
+typedef struct sol_timeline {
+    int64_t time;
+    int64_t duration;
+    int32_t speed_fp16; /* SOL_ANIM_FX16_ONE = 1.0x, negative = reverse */
+    sol_anim_loop_t loop;
+    bool playing;
+} sol_timeline_t;
+
+typedef struct sol_spring {
+    int32_t value_fp16;
+    int32_t velocity_fp16;
+    int32_t target_fp16;
+    int32_t stiffness_fp16;
+    int32_t damping_fp16;
+    int32_t precision_fp16;
+    bool settled;
+} sol_spring_t;
+
+typedef struct sol_tween {
+    int64_t elapsed;
+    int64_t delay;
+    int64_t duration;
+    sol_ease_kind_t ease;
+    sol_bezier_t bezier;
+    sol_ease_fn custom_ease;
+    void *custom_user;
+    sol_anim_loop_t loop;
+    bool playing;
+    bool finished;
+} sol_tween_t;
+
+/* Easing & Cubic Bezier */
+SOL_API int32_t sol_ease_eval(sol_ease_kind_t kind, int32_t t_fp16);
+SOL_API int32_t sol_bezier_eval(sol_bezier_t bezier, int32_t t_fp16);
+SOL_API int32_t sol_ease_eval_ex(sol_ease_kind_t kind, sol_bezier_t bezier, sol_ease_fn custom,
+                                 void *user_data, int32_t t_fp16);
+
+/* Value Interpolation */
+SOL_API int32_t sol_anim_lerp_i32(int32_t a, int32_t b, int32_t t_fp16);
+SOL_API sol_color_t sol_anim_lerp_color(sol_color_t a, sol_color_t b, int32_t t_fp16,
+                                        bool linear_gamma);
+SOL_API sol_point_t sol_anim_lerp_point(sol_point_t a, sol_point_t b, int32_t t_fp16);
+SOL_API sol_rect_t sol_anim_lerp_rect(sol_rect_t a, sol_rect_t b, int32_t t_fp16);
+
+/* Keyframe Helpers */
+SOL_API sol_keyframe_t sol_kf_i32(int64_t time, int32_t val, sol_ease_kind_t ease);
+SOL_API sol_keyframe_t sol_kf_color(int64_t time, sol_color_t color, sol_ease_kind_t ease);
+SOL_API sol_keyframe_t sol_kf_point(int64_t time, sol_point_t pt, sol_ease_kind_t ease);
+SOL_API sol_keyframe_t sol_kf_rect(int64_t time, sol_rect_t rect, sol_ease_kind_t ease);
+SOL_API sol_keyframe_t sol_kf_bezier(int64_t time, int32_t val, sol_bezier_t bezier);
+SOL_API sol_keyframe_t sol_kf_custom(int64_t time, int32_t val, sol_ease_fn fn, void *user_data);
+
+/* Stateless / Seekable Keyframe Tracks */
+SOL_API sol_status_t sol_track_init(sol_anim_track_t *track, const sol_keyframe_t *frames,
+                                    size_t count, sol_anim_val_kind_t val_kind,
+                                    sol_anim_loop_t loop);
+SOL_API int32_t sol_track_eval_i32(const sol_anim_track_t *track, int64_t time);
+SOL_API sol_color_t sol_track_eval_color(const sol_anim_track_t *track, int64_t time);
+SOL_API sol_point_t sol_track_eval_point(const sol_anim_track_t *track, int64_t time);
+SOL_API sol_rect_t sol_track_eval_rect(const sol_anim_track_t *track, int64_t time);
+
+/* Multi-Track Timeline Playback Head */
+SOL_API void sol_timeline_init(sol_timeline_t *tl, int64_t duration, sol_anim_loop_t loop);
+SOL_API void sol_timeline_play(sol_timeline_t *tl);
+SOL_API void sol_timeline_pause(sol_timeline_t *tl);
+SOL_API void sol_timeline_reset(sol_timeline_t *tl);
+SOL_API void sol_timeline_seek(sol_timeline_t *tl, int64_t time);
+SOL_API int64_t sol_timeline_step(sol_timeline_t *tl, int64_t dt);
+
+/* Damped Harmonic Spring (Velocity-Preserving Retargeting) */
+SOL_API void sol_spring_init(sol_spring_t *s, int32_t initial_fp16, int32_t stiffness,
+                             int32_t damping);
+SOL_API void sol_spring_retarget(sol_spring_t *s, int32_t target_fp16);
+SOL_API void sol_spring_snap(sol_spring_t *s, int32_t value_fp16);
+SOL_API int32_t sol_spring_step(sol_spring_t *s, uint32_t dt_ms);
+SOL_API bool sol_spring_is_settled(const sol_spring_t *s);
+
+/* One-Shot / Stagger Tween */
+SOL_API void sol_tween_init(sol_tween_t *tw, int64_t delay, int64_t duration, sol_ease_kind_t ease,
+                            sol_anim_loop_t loop);
+SOL_API void sol_tween_restart(sol_tween_t *tw);
+SOL_API int32_t sol_tween_eval(const sol_tween_t *tw);
+SOL_API int32_t sol_tween_step(sol_tween_t *tw, int64_t dt);
+SOL_API int32_t sol_tween_lerp_i32(const sol_tween_t *tw, int32_t from, int32_t to);
+SOL_API sol_color_t sol_tween_lerp_color(const sol_tween_t *tw, sol_color_t from, sol_color_t to,
+                                         bool linear_gamma);
+/* ============================================================================
+ * Phase 10.4: Video Pipeline Interface & YUV->ARGB8888 (sol_video.c)
+ * ============================================================================ */
+
+typedef enum sol_video_fmt {
+    SOL_VFMT_ARGB8888 = 0,
+    SOL_VFMT_I420, /* Planar YUV 4:2:0 (planes: Y, U, V) */
+    SOL_VFMT_NV12, /* Semi-planar Y + interleaved UV (DXVA/NVDEC/VAAPI/VideoToolbox) */
+    SOL_VFMT_NV21, /* Semi-planar Y + interleaved VU */
+    SOL_VFMT_YUY2  /* Packed YUV 4:2:2 (Y0 U Y1 V) */
+} sol_video_fmt_t;
+
+typedef enum sol_yuv_colorspace {
+    SOL_YUV_BT601_LIMITED = 0, /* SD video TV range (Y 16..235, UV 16..240) */
+    SOL_YUV_BT601_FULL,        /* Full range (0..255) */
+    SOL_YUV_BT709_LIMITED,     /* HD/4K video TV range (Y 16..235, UV 16..240) */
+    SOL_YUV_BT709_FULL         /* Full range HD/4K (0..255) */
+} sol_yuv_colorspace_t;
+
+typedef enum sol_video_action {
+    SOL_VIDEO_WAIT = 0, /* Frame is ahead of master clock: keep previous frame */
+    SOL_VIDEO_PRESENT,  /* Render frame now */
+    SOL_VIDEO_DROP      /* Frame is too late: skip to catch up to audio */
+} sol_video_action_t;
+
+typedef struct sol_video_frame {
+    const uint8_t *planes[3];
+    int32_t strides[3];
+    int32_t width;
+    int32_t height;
+    sol_video_fmt_t fmt;
+    sol_yuv_colorspace_t colorspace;
+    int64_t pts_us;
+    int64_t duration_us;
+    uint64_t native_tex_handle; /* Optional zero-copy GPU VRAM texture handle */
+    bool is_keyframe;
+} sol_video_frame_t;
+
+typedef struct sol_video_decoder_vtbl {
+    bool (*next_frame)(void *ctx, sol_video_frame_t *out_frame);
+    bool (*seek)(void *ctx, int64_t target_us, bool exact);
+    int64_t (*duration_us)(void *ctx);
+} sol_video_decoder_vtbl_t;
+
+typedef struct sol_video_sync {
+    int64_t clock_us;
+    int32_t speed_fp16; /* SOL_ANIM_FX16_ONE = 1.0x */
+    int64_t drop_threshold_us;
+    int64_t max_lead_us;
+    uint64_t presented_frames;
+    uint64_t dropped_frames;
+} sol_video_sync_t;
+
+SOL_API sol_status_t sol_video_convert_to_surface(const sol_video_frame_t *frame,
+                                                  sol_surface_t *dst);
+SOL_API sol_status_t sol_video_frame_record(sol_cmd_list_t *cmds, const sol_video_frame_t *frame,
+                                            sol_rect_t dst_rect, bool bilinear);
+
+SOL_API void sol_video_sync_init(sol_video_sync_t *sync);
+SOL_API void sol_video_sync_set_audio_clock(sol_video_sync_t *sync, int64_t audio_pts_us);
+SOL_API int64_t sol_video_sync_step(sol_video_sync_t *sync, int64_t dt_us);
+SOL_API sol_video_action_t sol_video_sync_decide(sol_video_sync_t *sync, int64_t frame_pts_us);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* SOLSTICESFG_H */

@@ -262,6 +262,24 @@ int main(void) {
         printf("    => Theoretical 1080p DE Throughput: %.1f FPS\n", 1000.0 / de_ms);
     }
 
+    if (sol_mt_init(0) == SOL_OK && sol_mt_thread_count() > 1) {
+        double mt_de_ms;
+        printf("\n[Multi-Threaded (%d threads) + %s]\n", sol_mt_thread_count(),
+               sol_simd_backend_name());
+        run_timed("1080p 4-Corner Gradient (MT)", b_grad4_1080p, &dst, &src, conv_px, 60,
+                  (double)px_count);
+        run_timed("1080p Radial Glow Gradient (MT)", b_radial_grad_1080p, &dst, &src, conv_px, 30,
+                  (double)px_count);
+        run_timed("32x Box Shadows (MT)", b_box_shadows, &dst, &src, conv_px, 30,
+                  32.0 * 232.0 * 212.0);
+        run_timed("StackBlur Glass (MT)", b_stackblur_glass, &dst, &src, conv_px, 60,
+                  480.0 * 360.0);
+        mt_de_ms = run_timed("Full 1080p DE Frame (MT)", b_full_de_frame, &dst, &src, conv_px, 40,
+                             (double)px_count);
+        printf("    => Multi-Threaded 1080p DE Throughput: %.1f FPS\n", 1000.0 / mt_de_ms);
+        sol_mt_shutdown();
+    }
+
     free(dst_px);
     free(src_px);
     free(conv_px);

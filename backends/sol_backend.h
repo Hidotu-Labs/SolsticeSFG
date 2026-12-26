@@ -111,6 +111,8 @@ void sol_window_focus(sol_window_t *win);
 void sol_window_minimize(sol_window_t *win);
 void sol_window_maximize(sol_window_t *win);
 void sol_window_restore(sol_window_t *win);
+void sol_window_set_fullscreen(sol_window_t *win, bool fullscreen);
+bool sol_window_is_fullscreen(const sol_window_t *win);
 void sol_window_set_topmost(sol_window_t *win, bool topmost);
 void sol_window_set_click_through(sol_window_t *win, bool click_through);
 void sol_window_set_opacity(sol_window_t *win, uint8_t alpha);
@@ -177,6 +179,8 @@ sol_window_t *sol_raw_fb_attach(void *storage, size_t storage_size, void *hw_fb,
                                 uint32_t *back_pixels, bool dither);
 void sol_raw_fb_push_event(sol_window_t *win, const sol_event_t *ev);
 void sol_raw_fb_set_timers(uint64_t (*time_ns_fn)(void), void (*sleep_ms_fn)(uint32_t));
+
+void *sol_win32_get_hwnd(const sol_window_t *win);
 
 #ifdef __cplusplus
 }

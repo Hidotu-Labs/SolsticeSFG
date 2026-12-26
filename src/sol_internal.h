@@ -219,4 +219,10 @@ int32_t sol__ttf_get_kerning(const sol_font_t *font, uint32_t cp_left, uint32_t 
 bool sol__ttf_lookup_glyph(void *ttf_state, uint32_t codepoint, int32_t px_height,
                            sol_glyph_bitmap_t *out_glyph);
 
+void sol__ttf_lock(void);
+void sol__ttf_unlock(void);
+
+sol_status_t sol__gif_probe(sol_image_info_t *out_info, const uint8_t *data, size_t size);
+sol_status_t sol__jpeg_probe(sol_image_info_t *out_info, const uint8_t *data, size_t size);
+
 #endif /* SOL_INTERNAL_H */

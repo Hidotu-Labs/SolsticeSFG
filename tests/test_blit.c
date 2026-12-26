@@ -78,7 +78,7 @@ static void test_transform_flip_and_rotate(void) {
     sol_surface_t rot;
     sol_surface_t dst;
     sol_mat2x3_t mat;
-
+    TEST_MEMZERO(rot_buf, sizeof(rot_buf));
     TEST_ASSERT(sol_surface_init(&src, src_buf, 3, 2, 3) == SOL_OK);
     TEST_ASSERT(sol_surface_init(&rot, rot_buf, 2, 3, 2) == SOL_OK);
     TEST_ASSERT(sol_surface_init(&dst, dst_buf, 16, 16, 16) == SOL_OK);

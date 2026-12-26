@@ -7,7 +7,7 @@ SPDX-License-Identifier: Zlib OR MIT
 OPTION 1: zlib License
 ================================================================================
 
-Copyright (c) 2026 Equinox-Collective (ewasion137)
+Copyright (c) 2026 Equinox-Collective (ewasion137) + Hidotu-Labs (Offhito)
 
 This software is provided 'as-is', without any express or implied
 warranty. In no event will the authors be held liable for any damages
@@ -29,7 +29,7 @@ freely, subject to the following restrictions:
 OPTION 2: MIT License
 ================================================================================
 
-Copyright (c) 2026 Equinox-Collective (ewasion137)
+Copyright (c) 2026 Equinox-Collective (ewasion137) + Hidotu-Labs (Offhito)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

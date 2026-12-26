@@ -1,11 +1,11 @@
 # ==============================================================================
 #  SolsticeSFG — Master Build System
-#  Equinox-Collective (Zlib OR MIT)
+#  Equinox-Collective (ewasion137) + Hidotu-Labs (Offhito) (Zlib OR MIT)
 # ==============================================================================
 
 PROJECT      := solsticesfg
 HEADER_NAME  := solsticesfg.h
-VERSION      := 1.0.0
+VERSION      := 1.1.0
 export LC_ALL   := C
 export LANGUAGE := C
 
@@ -117,7 +117,7 @@ SRC_FILES     := $(wildcard $(SRC_DIR)/*.c)
 SRC_HEADERS   := $(wildcard $(SRC_DIR)/*.h)
 BACKEND_SRCS  := $(wildcard $(BACKEND_DIR)/*.c)
 TEST_SRCS     := $(wildcard $(TEST_DIR)/test_*.c)
-EX_SRCS       := $(filter-out $(EX_DIR)/sandbox.c,$(wildcard $(EX_DIR)/*.c))
+EX_SRCS       := $(filter-out $(EX_DIR)/sandbox.c $(EX_DIR)/visual_bench.c $(EX_DIR)/media_viewer.c,$(wildcard $(EX_DIR)/*.c))
 BENCH_SRCS    := $(wildcard $(BENCH_DIR)/*.c)
 
 AMALG_SRC     := $(TOOLS_DIR)/amalgamate.c
@@ -145,7 +145,10 @@ BENCH_RUNS    := $(addprefix run-bench-,$(BENCH_NAMES))
 ALL_FMT_FILES := $(wildcard $(INC_DIR)/*.h $(SRC_DIR)/*.c $(SRC_DIR)/*.h \
                  $(BACKEND_DIR)/*.c $(BACKEND_DIR)/*.h \
                  $(BACKEND_DIR)/linux/*.c $(BACKEND_DIR)/linux/*.h \
-                 $(TOOLS_DIR)/*.c $(TEST_DIR)/*.c $(TEST_DIR)/*.h \
+                 $(BACKEND_DIR)/macos/*.h \
+                 $(BACKEND_DIR)/android/*.c $(BACKEND_DIR)/android/*.h \
+                 $(BACKEND_DIR)/gpu/*.c $(BACKEND_DIR)/gpu/*.h \
+                 $(TEST_DIR)/gpu/*.c $(TOOLS_DIR)/*.c $(TEST_DIR)/*.c $(TEST_DIR)/*.h \
                  $(TEST_DIR)/fuzz/*.c $(EX_DIR)/*.c $(BENCH_DIR)/*.c)
 
 # ------------------------------------------------------------------------------
@@ -167,7 +170,7 @@ BASE_LDLIBS   :=
 
 # Math library on Unix
 ifeq ($(IS_WINDOWS),0)
-    BASE_LDLIBS += -lm
+    BASE_LDLIBS += -lm -lpthread
 endif
 
 # Mode-specific flags
@@ -438,6 +441,118 @@ ifneq ($(strip $(BACKEND_SRC)),)
 	$(Q)$(call RUN_PATH,$(SANDBOX_BIN))
 endif
 
+VISUAL_BENCH_BIN := $(BIN_DIR)/visual_bench$(EXE)
+
+.PHONY: visual-bench
+
+$(VISUAL_BENCH_BIN): $(STATIC_LIB) $(EX_DIR)/visual_bench.c $(BACKEND_SRC)
+ifeq ($(strip $(BACKEND_SRC)),)
+	$(call LOG,INFO,No window backend configured for this OS yet.)
+else
+	$(Q)$(call MKDIR_P,$(BIN_DIR))
+	$(call LOG,CC-APP,visual_bench)
+	$(Q)$(CC) $(CPPFLAGS) -I$(BACKEND_DIR) $(CFLAGS) \
+		$(EX_DIR)/visual_bench.c $(BACKEND_SRC) $(STATIC_LIB) \
+		$(LDFLAGS) $(LDLIBS) $(BACKEND_LIBS) -o $(VISUAL_BENCH_BIN)
+endif
+
+visual-bench: $(VISUAL_BENCH_BIN)
+ifneq ($(strip $(BACKEND_SRC)),)
+	$(call LOG,RUN,visual_bench)
+	$(Q)$(call RUN_PATH,$(VISUAL_BENCH_BIN))
+endif
+
+VISUAL_BENCH_GPU_BIN := $(BIN_DIR)/visual_bench_gpu$(EXE)
+GPU_DIR := $(BACKEND_DIR)/gpu
+
+.PHONY: build-visual-bench-gpu visual-bench-gpu
+
+MEDIA_VIEWER_BIN := $(BIN_DIR)/media_viewer$(EXE)
+
+.PHONY: build-media-viewer media-viewer
+
+$(MEDIA_VIEWER_BIN): $(STATIC_LIB) $(EX_DIR)/media_viewer.c $(BACKEND_SRC)
+ifeq ($(strip $(BACKEND_SRC)),)
+	$(call LOG,INFO,No window backend configured for this OS yet.)
+else
+	$(Q)$(call MKDIR_P,$(BIN_DIR))
+	$(call LOG,CC-APP,media_viewer)
+	$(Q)$(CC) $(CPPFLAGS) -I$(BACKEND_DIR) $(CFLAGS) \
+		$(EX_DIR)/media_viewer.c $(BACKEND_SRC) $(STATIC_LIB) \
+		$(LDFLAGS) $(LDLIBS) $(BACKEND_LIBS) -o $(MEDIA_VIEWER_BIN)
+endif
+
+build-media-viewer: $(MEDIA_VIEWER_BIN)
+
+media-viewer: $(MEDIA_VIEWER_BIN)
+ifneq ($(strip $(BACKEND_SRC)),)
+	$(call LOG,RUN,media_viewer)
+	$(Q)$(call RUN_PATH,$(MEDIA_VIEWER_BIN)) $(ARGS)
+endif
+
+ifeq ($(IS_WINDOWS),1)
+$(VISUAL_BENCH_GPU_BIN): $(STATIC_LIB) $(EX_DIR)/visual_bench.c $(BACKEND_SRC) \
+		$(GPU_DIR)/sol_gpu.c $(GPU_DIR)/sol_gpu_d3d11.c $(GPU_DIR)/sol_gpu_wgl.c
+	$(Q)$(call MKDIR_P,$(BIN_DIR))
+	$(call LOG,CC-GPU,visual_bench_gpu (D3D11 + WGL))
+	$(Q)$(CC) $(CPPFLAGS) -I$(BACKEND_DIR) $(CFLAGS) -DSOL_USE_GPU \
+		$(EX_DIR)/visual_bench.c $(BACKEND_SRC) $(GPU_DIR)/sol_gpu.c \
+		$(GPU_DIR)/sol_gpu_d3d11.c $(GPU_DIR)/sol_gpu_wgl.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LDLIBS) $(BACKEND_LIBS) -ld3d11 -ldxgi -lopengl32 \
+		-o $(VISUAL_BENCH_GPU_BIN)
+else ifeq ($(IS_LINUX),1)
+$(VISUAL_BENCH_GPU_BIN): $(STATIC_LIB) $(EX_DIR)/visual_bench.c \
+		$(BACKEND_DIR)/linux/sol_backend_x11.c $(GPU_DIR)/sol_gpu.c \
+		$(GPU_DIR)/sol_gpu_glx.c $(GPU_DIR)/sol_gpu_gl.c
+	$(Q)$(call MKDIR_P,$(BIN_DIR))
+	$(call LOG,CC-GPU,visual_bench_gpu (X11 + GLX))
+	$(Q)$(CC) $(CPPFLAGS) -I$(BACKEND_DIR) $(CFLAGS) -DSOL_USE_GPU \
+		$(EX_DIR)/visual_bench.c $(BACKEND_DIR)/linux/sol_backend_x11.c \
+		$(GPU_DIR)/sol_gpu.c $(GPU_DIR)/sol_gpu_glx.c $(GPU_DIR)/sol_gpu_gl.c \
+		$(STATIC_LIB) $(LDFLAGS) $(LDLIBS) -lX11 -lXext -lGL -o $(VISUAL_BENCH_GPU_BIN)
+else ifeq ($(IS_MACOS),1)
+$(VISUAL_BENCH_GPU_BIN): $(STATIC_LIB) $(EX_DIR)/visual_bench.c \
+		$(BACKEND_DIR)/macos/sol_backend_cocoa.m $(GPU_DIR)/sol_gpu.c $(GPU_DIR)/sol_gpu_metal.m
+	$(Q)$(call MKDIR_P,$(BIN_DIR))
+	$(Q)$(call MKDIR_P,$(BUILD_ROOT)/gpu_mac)
+	$(call LOG,CC-GPU,visual_bench_gpu (Cocoa + Metal))
+	$(Q)$(CC) $(CPPFLAGS) -I$(BACKEND_DIR) $(CFLAGS) -DSOL_USE_GPU -c $(EX_DIR)/visual_bench.c \
+		-o $(BUILD_ROOT)/gpu_mac/vb.o
+	$(Q)$(CC) $(CPPFLAGS) -I$(BACKEND_DIR) $(CFLAGS) -DSOL_USE_GPU -c $(GPU_DIR)/sol_gpu.c \
+		-o $(BUILD_ROOT)/gpu_mac/sol_gpu.o
+	$(Q)$(CC) -Wall -Wextra -Werror -O2 -I$(INC_DIR) -I$(BACKEND_DIR) \
+		-c $(BACKEND_DIR)/macos/sol_backend_cocoa.m -o $(BUILD_ROOT)/gpu_mac/cocoa.o
+	$(Q)$(CC) -Wall -Wextra -Werror -O2 -I$(INC_DIR) -I$(BACKEND_DIR) \
+		-c $(GPU_DIR)/sol_gpu_metal.m -o $(BUILD_ROOT)/gpu_mac/metal.o
+	$(Q)$(CC) $(BUILD_ROOT)/gpu_mac/vb.o $(BUILD_ROOT)/gpu_mac/sol_gpu.o \
+		$(BUILD_ROOT)/gpu_mac/cocoa.o $(BUILD_ROOT)/gpu_mac/metal.o $(STATIC_LIB) \
+		$(LDFLAGS) $(LDLIBS) -framework Cocoa -framework Metal -framework QuartzCore \
+		-o $(VISUAL_BENCH_GPU_BIN)
+endif
+
+build-visual-bench-gpu: $(VISUAL_BENCH_GPU_BIN)
+
+visual-bench-gpu: build-visual-bench-gpu
+	$(call LOG,RUN-GPU,visual_bench_gpu)
+	$(Q)$(call RUN_PATH,$(VISUAL_BENCH_GPU_BIN))
+
+ifeq ($(IS_LINUX),1)
+OPENGL_TEST_BIN := $(TEST_BIN_DIR)/gpu_opengl
+OPENGL_RENDERER := $(GPU_DIR)/sol_gpu_gl.c $(GPU_DIR)/sol_gpu_gl.h $(GPU_DIR)/sol_gpu_gl_shaders.h
+
+.PHONY: test-opengl
+
+$(OPENGL_TEST_BIN): $(TEST_DIR)/gpu/test_opengl.c $(OPENGL_RENDERER) $(STATIC_LIB)
+	$(Q)$(call MKDIR_P,$(TEST_BIN_DIR))
+	$(call LOG,CC-TEST,$<)
+	$(Q)$(CC) $(CPPFLAGS) -I$(GPU_DIR) $(CFLAGS) $< $(GPU_DIR)/sol_gpu_gl.c $(STATIC_LIB) \
+		$(LDFLAGS) $(LDLIBS) -lEGL -lGL -o $@
+
+test-opengl: $(OPENGL_TEST_BIN)
+	$(call LOG,RUN-GPU,$<)
+	$(Q)LIBGL_ALWAYS_SOFTWARE=1 MESA_GL_VERSION_OVERRIDE=3.3 MESA_GLSL_VERSION_OVERRIDE=330 $<
+endif
+
 # ------------------------------------------------------------------------------
 # 10. Code Quality, Formatting & Static Analysis
 # ------------------------------------------------------------------------------
@@ -462,6 +577,7 @@ lint:
 	$(Q)$(CPPCHECK) --enable=warning,style,performance,portability \
 		--std=c99 --error-exitcode=1 --inline-suppr \
 		--suppress=variableScope \
+		--suppress=constParameterCallback \
 		-USOL_MALLOC -USOL_REALLOC -USOL_FREE \
 		-USOL_MEMCPY -USOL_MEMSET -USOL_MEMMOVE -USOL_MEMCMP \
 		-I$(INC_DIR) -I$(SRC_DIR) $(SRC_DIR) $(TOOLS_DIR)
@@ -521,6 +637,9 @@ help:
 	@echo   make valgrind          - Run modular tests under Valgrind (Unix)
 	@echo   make examples          - Build programs in $(EX_DIR)/
 	@echo   make bench             - Build and run benchmarks in release mode
+	@echo   make build-visual-bench-gpu - Build the GPU benchmark
+	@echo   make visual-bench-gpu  - Run the D3D11 or OpenGL benchmark
+	@echo   make test-opengl      - Run headless OpenGL tests on Linux with Mesa EGL
 	@echo   make format            - Format code using .clang-format
 	@echo   make format-check      - Verify formatting (CI check)
 	@echo   make lint              - Run cppcheck static analysis
@@ -641,6 +760,36 @@ sandbox-fbdev: $(STATIC_LIB)
 		$(EX_DIR)/sandbox.c $(BACKEND_DIR)/linux/sol_backend_fbdev.c $(STATIC_LIB) \
 		-lm -o $(BIN_DIR)/sandbox_fbdev
 	$(Q)$(BIN_DIR)/sandbox_fbdev
+
+ANDROID_NDK   ?=
+ANDROID_API   ?= 24
+ANDROID_ARCH  ?= aarch64-linux-android
+
+.PHONY: check-backends-android
+
+check-backends-android: $(STATIC_LIB)
+	$(Q)$(call MKDIR_P,$(BUILD_ROOT)/android)
+	$(call LOG,CC-ANDR,sol_backend_android.c + sol_gpu_egl.c + sol_gpu_gl.c (GLES 3.0))
+	$(Q)$(ANDROID_NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/$(ANDROID_ARCH)$(ANDROID_API)-clang \
+		$(CSTD) $(WARN_FLAGS) -O2 -fPIC -DSOL_USE_GLES3 -I$(INC_DIR) -I$(BACKEND_DIR) -I$(GPU_DIR) \
+		-isystem $(ANDROID_NDK)/sources/android/native_app_glue \
+		-c $(BACKEND_DIR)/android/sol_backend_android.c -o $(BUILD_ROOT)/android/android.o
+	$(Q)$(ANDROID_NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/$(ANDROID_ARCH)$(ANDROID_API)-clang \
+		$(CSTD) $(WARN_FLAGS) -O2 -fPIC -DSOL_USE_GLES3 -I$(INC_DIR) -I$(BACKEND_DIR) -I$(GPU_DIR) \
+		-c $(GPU_DIR)/sol_gpu.c -o $(BUILD_ROOT)/android/sol_gpu.o
+	$(Q)$(ANDROID_NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/$(ANDROID_ARCH)$(ANDROID_API)-clang \
+		$(CSTD) $(WARN_FLAGS) -O2 -fPIC -DSOL_USE_GLES3 -I$(INC_DIR) -I$(BACKEND_DIR) -I$(GPU_DIR) \
+		-c $(GPU_DIR)/sol_gpu_gl.c -o $(BUILD_ROOT)/android/sol_gpu_gl.o
+	$(Q)$(ANDROID_NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/$(ANDROID_ARCH)$(ANDROID_API)-clang \
+		$(CSTD) $(WARN_FLAGS) -O2 -fPIC -DSOL_USE_GLES3 -I$(INC_DIR) -I$(BACKEND_DIR) -I$(GPU_DIR) \
+		-c $(GPU_DIR)/sol_gpu_egl.c -o $(BUILD_ROOT)/android/sol_gpu_egl.o
+	$(call LOG,LD-ANDR,libsolsticesfg_android.so)
+	$(Q)$(ANDROID_NDK)/toolchains/llvm/prebuilt/linux-x86_64/bin/$(ANDROID_ARCH)$(ANDROID_API)-clang \
+		-shared -Wl,--no-undefined $(BUILD_ROOT)/android/android.o \
+		$(BUILD_ROOT)/android/sol_gpu.o $(BUILD_ROOT)/android/sol_gpu_gl.o \
+		$(BUILD_ROOT)/android/sol_gpu_egl.o $(STATIC_LIB) \
+		-landroid -lEGL -lGLESv3 -llog -lm -o $(BUILD_ROOT)/android/libsolsticesfg_android.so
+	$(call LOG,PASS,Android NDK backend + EGL + GLES 3.0 built and linked!)
 
 # Include auto-generated header dependency files
 -include $(LIB_DEPS)

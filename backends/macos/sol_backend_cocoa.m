@@ -15,7 +15,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "../sol_backend.h"
+#include "sol_backend_cocoa.h"
 
 #define SOL__COCOA_EV_CAP 256
 
@@ -65,6 +65,7 @@ struct sol_window {
 
     sol_paint_fn paint_cb;
     void *paint_user;
+    bool fullscreen;
 };
 
 static void sol__cocoa_push(sol_window_t *win, const sol_event_t *ev) {
@@ -211,7 +212,7 @@ static bool sol__cocoa_resize_backing(sol_window_t *win, int32_t w, int32_t h) {
         CAMetalLayer *ml = [CAMetalLayer layer];
         ml.device = _sol->mtl_dev;
         ml.pixelFormat = MTLPixelFormatBGRA8Unorm;
-        ml.framebufferOnly = YES;
+        ml.framebufferOnly = NO;
         ml.opaque = ((_sol->flags & SOL_WIN_TRANSPARENT) == 0u);
         _sol->mtl_layer = ml;
         return ml;
@@ -613,6 +614,43 @@ void sol_window_restore(sol_window_t *win) {
             [win->nswin zoom:nil];
         }
     }
+}
+
+void sol_window_set_fullscreen(sol_window_t *win, bool fullscreen) {
+    if (win == NULL || win->nswin == nil || win->fullscreen == fullscreen) {
+        return;
+    }
+    [win->nswin setCollectionBehavior:NSWindowCollectionBehaviorFullScreenPrimary];
+    [win->nswin toggleFullScreen:nil];
+    win->fullscreen = fullscreen;
+}
+
+bool sol_window_is_fullscreen(const sol_window_t *win) {
+    return (win != NULL) ? win->fullscreen : false;
+}
+
+void *sol_cocoa_get_metal_device(const sol_window_t *win) {
+#if __has_feature(objc_arc)
+    return (win != NULL && win->use_metal) ? (__bridge void *)win->mtl_dev : NULL;
+#else
+    return (win != NULL && win->use_metal) ? (void *)win->mtl_dev : NULL;
+#endif
+}
+
+void *sol_cocoa_get_metal_queue(const sol_window_t *win) {
+#if __has_feature(objc_arc)
+    return (win != NULL && win->use_metal) ? (__bridge void *)win->mtl_queue : NULL;
+#else
+    return (win != NULL && win->use_metal) ? (void *)win->mtl_queue : NULL;
+#endif
+}
+
+void *sol_cocoa_get_metal_layer(const sol_window_t *win) {
+#if __has_feature(objc_arc)
+    return (win != NULL && win->use_metal) ? (__bridge void *)win->mtl_layer : NULL;
+#else
+    return (win != NULL && win->use_metal) ? (void *)win->mtl_layer : NULL;
+#endif
 }
 
 void sol_window_set_topmost(sol_window_t *win, bool topmost) {
