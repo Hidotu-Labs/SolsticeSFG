@@ -2142,24 +2142,27 @@ fail:
 bool sol_font_get_atlas(const sol_font_t *font, const uint8_t **out_pixels, int32_t *out_w,
                         int32_t *out_h, uint32_t *out_version) {
     const sol__ttf_state_t *st;
+    bool ok = false;
     if (font == NULL || font->kind != SOL_FONT_TTF || font->ttf_state == NULL) {
         return false;
     }
+    sol__ttf_lock();
     st = (const sol__ttf_state_t *)font->ttf_state;
-    if (st->atlas == NULL) {
-        return false;
+    if (st->atlas != NULL) {
+        if (out_pixels != NULL) {
+            *out_pixels = st->atlas;
+        }
+        if (out_w != NULL) {
+            *out_w = SOL__TTF_ATLAS_W;
+        }
+        if (out_h != NULL) {
+            *out_h = SOL__TTF_ATLAS_H;
+        }
+        if (out_version != NULL) {
+            *out_version = st->atlas_version;
+        }
+        ok = true;
     }
-    if (out_pixels != NULL) {
-        *out_pixels = st->atlas;
-    }
-    if (out_w != NULL) {
-        *out_w = SOL__TTF_ATLAS_W;
-    }
-    if (out_h != NULL) {
-        *out_h = SOL__TTF_ATLAS_H;
-    }
-    if (out_version != NULL) {
-        *out_version = st->atlas_version;
-    }
-    return true;
+    sol__ttf_unlock();
+    return ok;
 }

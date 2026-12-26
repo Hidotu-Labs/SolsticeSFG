@@ -1639,12 +1639,6 @@ int main(int argc, char **argv) {
                     if (s_anim.speed_pct > 300) {
                         s_anim.speed_pct = 300;
                     }
-                } else if (active_tab == 7) {
-                    printf("[WHEEL] d=%d xy=(%d,%d) hot=%d scroll_y=%d ch=%d cr_h=%d\n",
-                           (int)ev.wheel_delta, (int)mouse_x, (int)mouse_y,
-                           (s_ui.ctx.hot != NULL) ? (int)s_ui.ctx.hot->kind : -1,
-                           (int)s_ui.scroll_box.scroll_y, (int)s_ui.scroll_box.content_h,
-                           (int)s_ui.scroll_box.node.content_rect.h);
                 } else if (active_tab != 7) {
                     radius += ev.wheel_delta * 8;
                     if (radius < 16) {

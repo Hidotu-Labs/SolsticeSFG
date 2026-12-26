@@ -5,7 +5,7 @@
 
 PROJECT      := solsticesfg
 HEADER_NAME  := solsticesfg.h
-VERSION      := 1.1.0
+VERSION      := 1.1.1
 export LC_ALL   := C
 export LANGUAGE := C
 

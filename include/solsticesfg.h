@@ -31,7 +31,7 @@ extern "C" {
 
 #define SOL_VERSION_MAJOR 1
 #define SOL_VERSION_MINOR 1
-#define SOL_VERSION_PATCH 0
+#define SOL_VERSION_PATCH 1
 
 /* Symbol visibility for shared library builds */
 #ifndef SOL_API
