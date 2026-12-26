@@ -561,10 +561,12 @@ static bool sol__mtl_exec(sol_gpu_t *base, const sol_cmd_list_t *cmds, int32_t w
                 n_inst++;
                 n_batches++;
                 continue;
-            } else if (c->kind == SOL_CMD_BLIT_ALPHA_MASK && c->mask != NULL) {
-                            tex = sol__mtl_acquire_tex(gpu, c->mask, c->mask_w, c->mask_h, c->mask_stride,
-                                                       true,
-                                                       ((uint64_t)c->tex_version << 32) ^ c->gpu_tex_id);
+            } else if (c->kind == SOL_CMD_BLIT_SURFACE && c->src_surf != NULL &&
+                       c->src_surf->pixels != NULL && c->src_surf->width > 0 &&
+                       c->src_surf->height > 0) {
+                tex = sol__mtl_acquire_tex(gpu, c->src_surf->pixels, c->src_surf->width,
+                                           c->src_surf->height, c->src_surf->stride, false,
+                                           ((uint64_t)c->tex_version << 32) ^ c->gpu_tex_id);
                 use_linear = c->bilinear;
                 inst.kind = 8u;
                 inst.x = (float)c->rect.x;
@@ -576,9 +578,11 @@ static bool sol__mtl_exec(sol_gpu_t *base, const sol_cmd_list_t *cmds, int32_t w
                 inst.uv1x = (float)(c->src_rect.x + c->src_rect.w) / (float)c->src_surf->width;
                 inst.uv1y = (float)(c->src_rect.y + c->src_rect.h) / (float)c->src_surf->height;
                 inst.col0 = c->color;
-            } else if (c->kind == SOL_CMD_BLIT_ALPHA_MASK && c->mask != NULL) {
+            } else if (c->kind == SOL_CMD_BLIT_ALPHA_MASK && c->mask != NULL && c->mask_w > 0 &&
+                       c->mask_h > 0) {
                 tex = sol__mtl_acquire_tex(gpu, c->mask, c->mask_w, c->mask_h, c->mask_stride,
-                                           true, c->gpu_tex_id);
+                                           true,
+                                           ((uint64_t)c->tex_version << 32) ^ c->gpu_tex_id);
                 inst.kind = 9u;
                 inst.x = (float)c->x0;
                 inst.y = (float)c->y0;
